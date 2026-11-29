@@ -1,10 +1,10 @@
 import sys
 from datetime import datetime, timedelta, timezone
-from enum import IntEnum
+from enum import Enum, IntEnum
 from statistics import mean
 from time import sleep
 from time import time as current_time
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 import click
 
@@ -205,16 +205,7 @@ def run_show(
         print("prediction:")
         print(f"  id: {prediction.id}")
         print(f"  status: {_to_prediction_status(prediction)}")
-
-        scores = prediction.scores.list()
-        if scores:
-            print(f"  scores:")
-            for score in scores:
-                print(f"    {_format_score_value(score)}")
-        elif prediction.valid is None or (prediction.valid and prediction.success is None):
-            print(f"  scores: (not yet: the prediction is {_to_prediction_status(prediction)}, run this command again in a minute)")
-        else:
-            print(f"  scores: (none)")
+        _print_scores(prediction, indent="  ")
 
     if store.show_tips:
         print()
@@ -418,6 +409,11 @@ class RunWaitExitCode(IntEnum):
     TERMINATED = 5
 
 
+class RunWaitUntil(Enum):
+    COMPLETED = "completed"
+    SCORED = "scored"
+
+
 WAIT_RETRIES = 3
 
 
@@ -425,28 +421,43 @@ def run_wait(
     repository: Repository,
     *,
     run_id: int,
+    until: RunWaitUntil,
     timeout: int | None,
     poll_interval: int,
 ) -> RunWaitExitCode:
     run = _get_run(repository, run_id)
+
+    start_time = current_time()
+    timed_out = False
+
     if not _is_running(run):
         print("wait: already completed")
     else:
         print("wait: waiting for completion")
 
-        start_time = current_time()
-        while _is_still_running(run):
-            sleep(poll_interval)
+        timed_out = not _wait_while(run, _is_running, start_time=start_time, timeout=timeout, poll_interval=poll_interval)
+        print("wait: timeout exceeded" if timed_out else "wait: completed")
 
-            if timeout is not None and (current_time() - start_time) > timeout:
-                print("wait: timeout exceeded")
-                break
+    if until == RunWaitUntil.SCORED and not timed_out:
+        if _is_being_scored(run):
+            print("wait: waiting for scoring")
 
-        else:
-            print("wait: completed")
+            timed_out = not _wait_while(run, _is_being_scored, start_time=start_time, timeout=timeout, poll_interval=poll_interval)
+            print("wait: timeout exceeded" if timed_out else "wait: scored")
 
-    exit_code = _to_wait_exit_code(run)
+        if _is_scored_later(run):
+            print("wait: the data of this run is not resolved yet, its prediction will be scored later")
+
+    exit_code = _to_wait_exit_code(run, until)
     print(f"wait: run status: {exit_code.name} ({_to_enriched_status(run)})")
+
+    prediction = run.prediction
+    if until == RunWaitUntil.SCORED and prediction is not None and not _is_scored_later(run):
+        print(f"wait: prediction status: {_to_prediction_status(prediction)}")
+
+        if prediction.success:
+            print()
+            _print_scores(prediction)
 
     if store.show_tips:
         print()
@@ -455,24 +466,63 @@ def run_wait(
         if not timeout:
             print(f"  - To only wait for a certain amount of time, use `crunch run wait {run_id} --timeout <seconds>`.")
 
+        if until == RunWaitUntil.COMPLETED and run.success:
+            print(f"  - To also wait for the scoring of the prediction, use `crunch run wait {run_id} --until scored`.")
+
         print(f"  - The exit code is the run status: {', '.join(f'{code.value} = {code.name}' for code in RunWaitExitCode)}, or 1 on an error.")
 
     return exit_code
 
 
-def _is_still_running(run: "Run") -> bool:
+def _wait_while(
+    run: "Run",
+    condition: Callable[["Run"], bool],
+    *,
+    start_time: float,
+    timeout: int | None,
+    poll_interval: int,
+) -> bool:
+    """Returns whether the condition ended before the timeout, which counts from the start of the whole wait."""
+
+    while condition(run):
+        sleep(poll_interval)
+
+        if timeout is not None and (current_time() - start_time) > timeout:
+            return False
+
+        _reload_with_retries(run)
+
+    return True
+
+
+def _reload_with_retries(run: "Run") -> None:
     """Retries through network and server errors, a run can be waited for hours."""
 
     from requests import RequestException
 
     for _ in range(WAIT_RETRIES):
         try:
-            return _is_running(run.reload())
+            run.reload()
+            return
         except (RequestException, InternalServerException) as exception:
             print(f"wait: could not check the run, retrying in 10 seconds: {exception}")
             sleep(10)
 
-    return _is_running(run.reload())  # the last attempt lets its error through
+    run.reload()  # the last attempt lets its error through
+
+
+def _is_being_scored(run: "Run") -> bool:
+    """The backend sets `valid` with the result of the scoring, or alone when it skips the scoring."""
+
+    prediction = run.prediction
+    return run.success and prediction is not None and prediction.valid is None
+
+
+def _is_scored_later(run: "Run") -> bool:
+    """Valid without a result: the scoring was skipped, since no target of the data release is resolved yet."""
+
+    prediction = run.prediction
+    return run.success and prediction is not None and prediction.valid == True and prediction.success is None
 
 
 SELECTION_ORIGIN_STATUSES = {
@@ -503,8 +553,11 @@ def _is_explicitly_selected(run: Run, selection: ProjectSelection | None) -> boo
     return selection is not None and selection.run_id == run.id and selection.origin == ProjectSelectionOrigin.SELECTION
 
 
-def _to_wait_exit_code(run: "Run") -> RunWaitExitCode:
+def _to_wait_exit_code(run: "Run", until: RunWaitUntil) -> RunWaitExitCode:
     if _is_running(run):
+        return RunWaitExitCode.TIMED_OUT
+
+    if until == RunWaitUntil.SCORED and _is_being_scored(run):
         return RunWaitExitCode.TIMED_OUT
 
     if run.terminated:
@@ -512,6 +565,9 @@ def _to_wait_exit_code(run: "Run") -> RunWaitExitCode:
 
     prediction = run.prediction
     if not run.success or (prediction is not None and prediction.valid == False):
+        return RunWaitExitCode.FAILED
+
+    if until == RunWaitUntil.SCORED and prediction is not None and prediction.success == False:
         return RunWaitExitCode.FAILED
 
     return RunWaitExitCode.SUCCEEDED
@@ -585,6 +641,21 @@ def _format_primary_score(prediction: Prediction | None) -> str:
         return str(primary_mean)
 
     return primary_unit.format_value(primary_mean)
+
+
+def _print_scores(prediction: Prediction, *, indent: str = ""):
+    scores = prediction.scores.list()
+    if scores:
+        print(f"{indent}scores:")
+
+        for score in scores:
+            print(f"{indent}  {_format_score_value(score)}")
+
+    elif prediction.valid is None or (prediction.valid and prediction.success is None):
+        print(f"{indent}scores: (not yet: the prediction is {_to_prediction_status(prediction)}, run this command again in a minute)")
+
+    else:
+        print(f"{indent}scores: (none)")
 
 
 def _format_score_value(score: Score) -> str:

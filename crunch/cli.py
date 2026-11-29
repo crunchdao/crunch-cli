@@ -796,11 +796,13 @@ def run_traces(
 
 
 @run_group.command(name="wait")
-@click.option("--timeout", type=int, required=False, help="Stop waiting after this many seconds, with exit code 4 if the run is still running. (wait until the end if not specified)")
+@click.option("--until", type=click.Choice(["completed", "scored"]), default="completed", show_default=True, help="Wait for the end of the run, or also for the scoring of its prediction. (the scoring is not waited for when the data of the run is not resolved yet)")
+@click.option("--timeout", type=int, required=False, help="Stop waiting after this many seconds, with exit code 4 if the run is still running or being scored. (wait until the end if not specified)")
 @click.option("--poll-interval", type=int, default=10, show_default=True, help="Seconds between two checks of the run.")
 @click.argument("run_id", type=int, required=True)
 def run_wait(
     run_id: int,
+    until: str,
     timeout: int | None,
     poll_interval: int,
 ):
@@ -812,18 +814,19 @@ def run_wait(
       0 = succeeded
       1 = general error (the run may still be running)
       2 = cli usage error
-      3 = run failed (the run has ended with an error)
-      4 = timed out (the run is still running)
+      3 = run failed (the run has ended with an error, or its prediction is invalid or could not be scored)
+      4 = timed out (the run is still running, or its prediction is still being scored)
       5 = terminated (the run was manually stopped)
     """
 
-    from crunch.command.run import run_wait
+    from crunch.command.run import RunWaitUntil, run_wait
 
     repository = _open_repository()
 
     sys.exit(run_wait(
         repository,
         run_id=run_id,
+        until=RunWaitUntil(until),
         timeout=timeout,
         poll_interval=poll_interval,
     ))
