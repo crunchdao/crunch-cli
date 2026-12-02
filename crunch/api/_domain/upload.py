@@ -102,12 +102,13 @@ class UploadChunk(ApiModel):
                     request.url,
                     headers=request.headers,
                     data=LimitedSizeIO(fd, self.size, callback=byte_callback),
+                    timeout=self.upload.client.api.timeout,
                 )
 
                 response.raise_for_status()
 
                 break
-            except requests.exceptions.ConnectionError as error:
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as error:
                 if last:
                     raise
 

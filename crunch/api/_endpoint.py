@@ -1,5 +1,5 @@
 import urllib.parse
-from typing import Any, Callable, Iterator, Literal, Sequence, cast, overload
+from typing import Any, Callable, Iterator, Literal, Sequence, TypeAlias, cast, overload
 
 import requests
 
@@ -7,7 +7,10 @@ from crunch.api._auth import Auth
 from crunch.api._errors import ApiException, convert_error
 from crunch.api._pagination import PageRequest
 from crunch.api._types import JsonValue
+from crunch.constants import DEFAULT_HTTP_TIMEOUT
 from crunch.utils import build_user_agent
+
+Timeout: TypeAlias = float | tuple[float, float]
 
 
 class EndpointClient(requests.Session):
@@ -16,11 +19,14 @@ class EndpointClient(requests.Session):
         self,
         base_url: str,
         auth: Auth | None,
+        *,
+        timeout: Timeout = DEFAULT_HTTP_TIMEOUT,
     ):
         super().__init__()
 
         self.base_url = base_url
         self.page_size = 100
+        self.timeout = timeout
 
         self.headers.update({
             "User-Agent": build_user_agent(),
@@ -30,6 +36,8 @@ class EndpointClient(requests.Session):
             self.headers["Authorization"] = auth.header_value
 
     def request(self, method: str, url: str, *args: Any, **kwargs: Any):
+        kwargs.setdefault("timeout", self.timeout)
+
         return super().request(
             method,
             urllib.parse.urljoin(self.base_url, url),

@@ -117,7 +117,7 @@ class Run(ApiModel):
         if archive_url is not None:
             import requests
 
-            archive_response = requests.get(archive_url)
+            archive_response = requests.get(archive_url, timeout=self.project.client.api.timeout)
             archive_response.raise_for_status()
 
             return RunLogs(

@@ -173,12 +173,14 @@ class RunnerTracer:
         gpu_presence: GpuPresence = GpuPresence.AUTO_DETECT,
         batch_delay: int = 5,
         metrics_delay: int = 10,
+        stop_timeout: float = 30,
     ):
         self.exporter = exporter
         self.logger = logger
         self.gpu_presence = gpu_presence
         self.batch_delay = batch_delay
         self.metrics_delay = metrics_delay
+        self.stop_timeout = stop_timeout
 
         self._span_counter = 0
         self._current_parent_id: int | None = None
@@ -257,8 +259,9 @@ class RunnerTracer:
         self._stop_event.set()
         self._metrics_thread.join(timeout=2)
 
-        self._queue.join()
-        self._worker_thread.join(timeout=10)
+        self._worker_thread.join(timeout=self.stop_timeout)
+        if self._worker_thread.is_alive():
+            self.logger.error(f"gave up sending the last spans and metrics after {self.stop_timeout} seconds ({self._queue.qsize()} still queued)")
 
     def __enter__(self):
         self.start()
