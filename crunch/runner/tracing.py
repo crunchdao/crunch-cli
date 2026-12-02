@@ -7,7 +7,7 @@ from enum import Enum
 from queue import Empty as QueueEmpty
 from queue import Queue
 from threading import Event, Thread
-from typing import Any, TypeAlias
+from typing import Any, Callable, Iterator, TypeAlias
 
 from retry import retry
 
@@ -102,6 +102,67 @@ def _now_utc() -> datetime:
     return datetime.now(tz=timezone.utc).replace(tzinfo=None)
 
 
+GpuUsage: TypeAlias = tuple[int | None, int | None]
+"""The GPU utilization (%) and the VRAM used (bytes)."""
+
+
+def _no_gpu_usage() -> GpuUsage:
+    return None, None
+
+
+@contextmanager
+def _open_gpu_usage_reader(gpu_presence: GpuPresence, logger: logging.Logger) -> Iterator[Callable[[], GpuUsage]]:
+    """
+    Gives a function that reads the usage of the first GPU, and never raises.
+    After its first failure (the GPU fell off the bus, ...), it only gives `None`s: the other metrics keep being sent.
+    """
+
+    if gpu_presence == GpuPresence.UNAVAILABLE:
+        yield _no_gpu_usage
+        return
+
+    import pynvml  # pyright: ignore[reportMissingTypeStubs]
+
+    nvml_initialized = False
+
+    try:
+        pynvml.nvmlInit()
+        nvml_initialized = True
+
+        gpu_handle = pynvml.nvmlDeviceGetHandleByIndex(0)  # pyright: ignore[reportUnknownMemberType]
+    except pynvml.NVMLError as error:
+        if gpu_presence == GpuPresence.AVAILABLE:
+            logger.error(f"[pynvml] failed to initialize: {error}")
+
+        gpu_handle = None
+
+    def read() -> GpuUsage:
+        nonlocal gpu_handle
+
+        if gpu_handle is None:
+            return _no_gpu_usage()
+
+        try:
+            return (  # pyright: ignore[reportReturnType]
+                pynvml.nvmlDeviceGetUtilizationRates(gpu_handle).gpu,  # pyright: ignore[reportUnknownMemberType]
+                pynvml.nvmlDeviceGetMemoryInfo(gpu_handle).used,  # pyright: ignore[reportUnknownMemberType]
+            )
+        except pynvml.NVMLError as error:
+            logger.error(f"[pynvml] failed to read the gpu usage, no longer reading it: {error}")
+
+            gpu_handle = None
+            return _no_gpu_usage()
+
+    try:
+        yield read
+    finally:
+        if nvml_initialized:
+            try:
+                pynvml.nvmlShutdown()
+            except pynvml.NVMLError as error:
+                logger.error(f"[pynvml] failed to shut down: {error}")
+
+
 class RunnerTracer:
 
     def __init__(
@@ -171,28 +232,19 @@ class RunnerTracer:
 
     def _metrics_loop(self):
         import psutil
-        import pynvml  # pyright: ignore[reportMissingTypeStubs]
 
-        gpu_handle = None
-        if self.gpu_presence != GpuPresence.UNAVAILABLE:
-            try:
-                pynvml.nvmlInit()
-                gpu_handle = pynvml.nvmlDeviceGetHandleByIndex(0)  # pyright: ignore[reportUnknownMemberType]
-            except pynvml.NVMLError as error:
-                if self.gpu_presence == GpuPresence.AVAILABLE:
-                    self.logger.error(f"[pynvml] failed to initialize: {error}")
+        with _open_gpu_usage_reader(self.gpu_presence, self.logger) as read_gpu_usage:
+            while not self._stop_event.wait(self.metrics_delay):
+                gpu, vram = read_gpu_usage()
 
-                gpu_handle = None
-
-        while not self._stop_event.wait(self.metrics_delay):
-            self.emit(RunnerRunMetric(
-                timestamp=_now_utc(),
-                cpu=psutil.cpu_percent(interval=None),
-                ram=psutil.virtual_memory().used,
-                disk=psutil.disk_usage('/').used,
-                gpu=pynvml.nvmlDeviceGetUtilizationRates(gpu_handle).gpu if gpu_handle else None,  # pyright: ignore[reportUnknownMemberType, reportArgumentType]
-                vram=pynvml.nvmlDeviceGetMemoryInfo(gpu_handle).used if gpu_handle else None  # pyright: ignore[reportUnknownMemberType, reportArgumentType]
-            ))
+                self.emit(RunnerRunMetric(
+                    timestamp=_now_utc(),
+                    cpu=psutil.cpu_percent(interval=None),
+                    ram=psutil.virtual_memory().used,
+                    disk=psutil.disk_usage('/').used,
+                    gpu=gpu,
+                    vram=vram,
+                ))
 
     def start(self):
         if self._worker_thread.is_alive():
