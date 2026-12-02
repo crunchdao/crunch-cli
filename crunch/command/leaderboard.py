@@ -37,30 +37,83 @@ def leaderboard(
         print("leaderboard: model is not appearing on the leaderboard")
         return
 
+    # As the web leaderboard: no best out of sample, nor when the layout hides it.
+    layout = leaderboard.layout or {}
+    phase = leaderboard.phase or {}
+    show_best = phase.get("type") != "OUT_OF_SAMPLE" and not layout.get("hideBest")
+
     for index, target_changes in enumerate(targets):
         if index != 0:
             print()
 
         print(f"target: {target_changes['displayName']!r}")
 
-        rank_unit = Unit.from_dict(target_changes['rank']['unit'])
+        # The rank's unit is a fixed `th` suffix: the ordinal is computed here, as the web does.
         current_rank = target_changes['rewardRank']['current']
-        print(f"  rank: {rank_unit.format_value(current_rank) if current_rank is not None else ('unranked')}")
+        print(f"  rank: {_format_ordinal(current_rank) if current_rank is not None else 'unranked'}")
+
+        best_by_metric_id = _own_best_by_metric_id(leaderboard.targets or [], target_changes, project) if show_best else {}
 
         for metric_name, metric_changes in target_changes['metrics'].items():
             metric = all_metrics.get(metric_name)
             display_name = metric.display_name if metric is not None else metric_name
 
             metric_unit = Unit.from_dict(metric_changes['unit'])
-            current_value = metric_changes['current']
+            last_value = _format_value(metric_changes['current'], metric_unit) or "unavailable"
 
-            print(f"  metric: {display_name!r}: {metric_unit.format_value(current_value) if current_value is not None else ('unavailable')}")
+            if not show_best:
+                print(f"  metric: {display_name!r}: {last_value}")
+                continue
+
+            best = best_by_metric_id.get(metric.id) if metric is not None else None
+            best_value = _format_value(best, metric_unit) or "unavailable"
+
+            print(f"  metric: {display_name!r}")
+            print(f"    best: {best_value}")
+            print(f"    last: {last_value}")
 
     if store.show_tips:
         print()
         print("tips:")
         print("  - It takes a little while for leaderboards to update after a run is finished.")
+
+        if show_best:
+            print("  - The rank uses your best run (`best`); `last` is your latest scored run, which can be worse.")
+
         print("  - To see the other positions, use `crunch leaderboard --top 10`, `--around 3` or `--all`.")
+
+
+def _own_best_by_metric_id(
+    targets: list[dict[str, Any]],
+    target_changes: dict[str, Any],
+    project: Any,
+) -> dict[int, float | None]:
+    """The best score of each metric of the project's position on the target (the leaderboard's details), empty when it is not ranked."""
+
+    target = next((
+        target
+        for target in targets
+        if target.get("id") == target_changes.get("id")
+    ), None)
+
+    if target is None:
+        return {}
+
+    position = next((
+        position
+        for position in target.get("positions") or []
+        if _nested(position, "user", "id") == project.user_id and _nested(position, "project", "name") == project.name
+    ), None)
+
+    if position is None:
+        return {}
+
+    position_metrics: list[dict[str, Any]] = position.get("metrics") or []
+    return {
+        position_metric["metricId"]: position_metric.get("best")
+        for position_metric in position_metrics
+        if "metricId" in position_metric
+    }
 
 
 def leaderboard_positions(
@@ -262,6 +315,24 @@ def _remarks(position: _Position) -> str:
     ]
 
     return ", ".join(remark for remark in remarks if remark)
+
+
+_ORDINAL_SUFFIXES = {1: "st", 2: "nd", 3: "rd"}
+
+
+def _format_ordinal(value: float) -> str:
+    """1st, 2nd, 3rd, 4th, ..., 11th, 12th, 13th, ..., 21st (a shared rank can be fractional: printed as it is)."""
+
+    if not float(value).is_integer():
+        return str(value)
+
+    number = int(value)
+    if 10 <= number % 100 <= 20:
+        suffix = "th"
+    else:
+        suffix = _ORDINAL_SUFFIXES.get(number % 10, "th")
+
+    return f"{number}{suffix}"
 
 
 def _format_rank(value: float | None) -> str:
