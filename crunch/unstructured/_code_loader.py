@@ -111,7 +111,8 @@ class HttpCodeLoader(CodeLoader):
                     self._url,
                     headers={
                         "User-Agent": self._user_agent,
-                    }
+                    },
+                    timeout=constants.DEFAULT_HTTP_TIMEOUT,
                 )
 
                 response.raise_for_status()
