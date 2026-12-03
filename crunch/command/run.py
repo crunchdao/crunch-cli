@@ -212,6 +212,9 @@ def run_show(
         print("tips:")
         print(f"  - To view the logs of this run, use `crunch run logs {run.id}`.")
 
+        if prediction is not None and prediction.deterministic is False:
+            print("  - This run is not deterministic, so it is not rewardable: the determinism check ran the inference again on part of the data and got different predictions. Fix every random seed, and avoid what changes the results from one execution to the next.")
+
         if run.status != RunStatus.COMPLETED:
             print(f"  - To terminate this run, use `crunch run terminate {run.id}`.")
         elif run.success and not _is_explicitly_selected(run, selection):
@@ -652,7 +655,7 @@ def _print_scores(prediction: Prediction, *, indent: str = ""):
             print(f"{indent}  {_format_score_value(score)}")
 
     elif prediction.valid is None or (prediction.valid and prediction.success is None):
-        print(f"{indent}scores: (not yet: the prediction is {_to_prediction_status(prediction)}, run this command again in a minute)")
+        print(f"{indent}scores: (not yet: the prediction is {_to_prediction_validity_status(prediction)}, run this command again in a minute)")
 
     else:
         print(f"{indent}scores: (none)")
@@ -674,6 +677,15 @@ def _get_run(repository: Repository, id: int):
 
 
 def _to_prediction_status(prediction: Prediction | None):
+    status = _to_prediction_validity_status(prediction)
+
+    if prediction is not None and prediction.deterministic is False:
+        status += ", not deterministic"
+
+    return status
+
+
+def _to_prediction_validity_status(prediction: Prediction | None):
     if prediction is None:
         return "(missing)"
 

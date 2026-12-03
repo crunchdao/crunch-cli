@@ -23,11 +23,11 @@ def _score(name: str, value: float):
     return SimpleNamespace(metric=SimpleNamespace(display_name=name, unit=SimpleNamespace(format_value=str)), value=value)
 
 
-def _completed(*, valid: bool | None, success: bool | None = None, scores: tuple = ()):
+def _completed(*, valid: bool | None, success: bool | None = None, scores: tuple = (), deterministic: bool | None = None):
     return {
         "status": RunStatus.COMPLETED,
         "success": True,
-        "prediction": SimpleNamespace(valid=valid, success=success, error=None, scores=SimpleNamespace(list=lambda: list(scores))),
+        "prediction": SimpleNamespace(valid=valid, success=success, error=None, deterministic=deterministic, scores=SimpleNamespace(list=lambda: list(scores))),
     }
 
 
@@ -115,6 +115,21 @@ class RunWaitTest(unittest.TestCase):
         self.assertEqual(RunWaitExitCode.SUCCEEDED, exit_code)
         self.assertEqual(0, run.reload_count)
         self.assertNotIn("waiting for scoring", output)
+
+    def test_scored_shows_a_failed_determinism_check(self):
+        run = _ReloadedRun(_completed(valid=True, success=True, deterministic=False))
+
+        exit_code, output = self._wait(run, RunWaitUntil.SCORED)
+
+        self.assertEqual(RunWaitExitCode.SUCCEEDED, exit_code)
+        self.assertIn("prediction status: successful, not deterministic", output)
+
+    def test_scored_does_not_mention_a_passed_determinism_check(self):
+        run = _ReloadedRun(_completed(valid=True, success=True, deterministic=True))
+
+        _, output = self._wait(run, RunWaitUntil.SCORED)
+
+        self.assertNotIn("deterministic", output)
 
     def test_scored_falls_back_when_the_data_is_not_resolved(self):
         run = _ReloadedRun(_completed(valid=None), _completed(valid=True, success=None))
