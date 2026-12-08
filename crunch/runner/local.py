@@ -8,7 +8,8 @@ import click
 import crunch.monkey_patches as monkey_patches
 import crunch.tester as tester
 from crunch.api import Competition, CrunchNotFoundException, MissingPhaseDataException, RoundIdentifierType
-from crunch.command.download import download, download_no_data_available
+from crunch.command.download import download, download_no_data_available, download_not_enough_space
+from crunch.download import NotEnoughSpaceError
 from crunch.external.humanfriendly import format_size
 from crunch.runner.runner import Runner
 from crunch.runner.tracing import LocalTraceExporter, RunnerTracer, VoidTraceExporter, to_execute_span_attributes
@@ -110,6 +111,9 @@ class LocalRunner(Runner):
             )
         except (CrunchNotFoundException, MissingPhaseDataException):
             download_no_data_available()
+            raise click.Abort()
+        except NotEnoughSpaceError as error:
+            download_not_enough_space(error, next_step="try again")
             raise click.Abort()
 
     def start_unstructured(self) -> None:

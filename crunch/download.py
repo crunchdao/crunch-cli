@@ -19,11 +19,28 @@ if TYPE_CHECKING:
     from crunch.api import DataFile, DataFiles
 
 __all__ = [
+    "NotEnoughSpaceError",
     "cut_url",
     "download_file",
     "download_files",
     "download_data_files",
 ]
+
+# The server only gives the size of the archives
+_ESTIMATED_UNCOMPRESSED_RATIO = 2.5
+
+
+class NotEnoughSpaceError(Exception):
+
+    def __init__(
+        self,
+        required: int,
+        available: int,
+    ):
+        super().__init__(f"{format_size(required)} required, {format_size(available)} available")
+
+        self.required = required
+        self.available = available
 
 
 def cut_url(url: str):
@@ -167,16 +184,26 @@ def download_data_files(
     verbose: bool = False,
     progress_bar: bool = True,
     delete_other_uncompressed_markers: bool = False,
+    check_space: bool = False,
 ) -> dict[str, str]:
     """
     Downloads the data files that are not up to date, and uncompresses the compressed ones.
     Returns the paths of the files given by the server, by key.
+
+    With `check_space`, raises a `NotEnoughSpaceError` before downloading anything if the files are not expected to fit.
     """
 
     paths = {
         key: os.path.join(data_directory_path, data_file.name)
         for key, data_file in data_files.items()
     }
+
+    if check_space:
+        required = _estimate_required_space(data_files, paths, force=force)
+        available = shutil.disk_usage(data_directory_path).free
+
+        if required > available:
+            raise NotEnoughSpaceError(required, available)
 
     if delete_other_uncompressed_markers:
         _delete_other_uncompressed_markers(
@@ -219,6 +246,44 @@ def download_data_files(
     logger.info(f"{data_directory_path}: {summary}")
 
     return available_paths
+
+
+def _estimate_required_space(
+    data_files: "DataFiles",
+    paths: dict[str, str],
+    *,
+    force: bool,
+) -> int:
+    """Returns the most space used at any time, since an archive is only deleted once uncompressed, and a previous file once replaced."""
+
+    used = 0
+    required = 0
+
+    for key, data_file in data_files.items():
+        if data_file.size == -1:
+            continue
+
+        path = paths[key]
+        marker_path = _to_uncompressed_marker_path(path)
+
+        previous_size = _read_size(path, marker_path)
+        ratio = _ESTIMATED_UNCOMPRESSED_RATIO if data_file.compressed else 1
+
+        downloaded = force or previous_size != data_file.size
+        if downloaded:
+            used += data_file.size
+            required = max(required, used)
+
+        if data_file.compressed and (downloaded or not os.path.exists(marker_path)):
+            used += int(data_file.size * ratio)
+            required = max(required, used)
+
+            used -= data_file.size
+
+        if downloaded and previous_size is not None:
+            used -= int(previous_size * ratio)
+
+    return required
 
 
 def _download_data_file(

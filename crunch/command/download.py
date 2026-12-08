@@ -3,7 +3,7 @@ import os
 
 from crunch.api import RoundIdentifierType, RoundNotFoundException, SizeVariant
 from crunch.command._common import get_cli_logger
-from crunch.download import download_data_files
+from crunch.download import NotEnoughSpaceError, download_data_files
 from crunch.repository import Repository
 
 
@@ -15,6 +15,7 @@ def download(
     *,
     logger: logging.Logger | None = None,
     verbose: bool = False,
+    check_space: bool = True,
 ):
     if logger is None:
         logger = get_cli_logger()
@@ -66,6 +67,7 @@ def download(
         logger=logger,
         verbose=verbose,
         delete_other_uncompressed_markers=changed_variant,
+        check_space=check_space,
     )
 
     return (
@@ -78,3 +80,13 @@ def download_no_data_available():
     print("\n---")
     print("No data is available yet via the crunch-cli.")
     print("Read the documentation for more information.")
+
+
+def download_not_enough_space(
+    error: NotEnoughSpaceError,
+    *,
+    next_step: str,
+):
+    print("\n---")
+    print(f"Not enough space to download the data: about {error}.")
+    print(f"Free some space, then {next_step}.")
