@@ -12,6 +12,7 @@ import click
 from crunch.__version__ import __version__
 from crunch.api import ApiException, Competition, CompetitionFormat, CompetitionMode, CrunchNotFoundException, MissingPhaseDataException, RoundIdentifierType, WebUrlFormatter
 from crunch.constants import DEFAULT_MAIN_FILE_PATH, DEFAULT_MODEL_DIRECTORY
+from crunch.download import NotEnoughSpaceError
 from crunch.notebook import IPyNbNotAvailableError, NotebookEnvironment, NotebookSecretNotAccessibleError
 from crunch.repository import Repository
 from crunch.runner import is_inside
@@ -97,7 +98,7 @@ class _Inline:
         verbose: bool = False,
         **kwargs: KwargsLike,
     ) -> tuple["pandas.DataFrame | None", "pandas.DataFrame | None", "pandas.DataFrame | None"]:
-        from crunch.command.download import download, download_no_data_available
+        from crunch.command.download import download, download_no_data_available, download_not_enough_space
 
         try:
             (
@@ -112,6 +113,9 @@ class _Inline:
             )
         except (CrunchNotFoundException, MissingPhaseDataException):
             download_no_data_available()
+            raise click.Abort()
+        except NotEnoughSpaceError as error:
+            download_not_enough_space(error, next_step="try again")
             raise click.Abort()
 
         competition_format = self._competition.format

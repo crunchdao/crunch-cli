@@ -12,6 +12,7 @@ from crunch.command.setup import SetupSubmissionNumberClickType, SetupSubmission
 from crunch.command.submission import SubmissionIdentifierClickType
 from crunch.command.whitelist import GpuRequirementClickType, ProgrammingLanguageClickType
 from crunch.constants import REQUIREMENTS_TXT
+from crunch.download import NotEnoughSpaceError
 from crunch.notebook import NotebookSecretNotAccessibleError
 from crunch.repository import Repository, RepositoryError
 from crunch.unstructured.cli import organize_test_group
@@ -130,7 +131,7 @@ def init(
     directory: str,
     model_directory_path: str,
 ):
-    from crunch.command.download import download, download_no_data_available
+    from crunch.command.download import download, download_no_data_available, download_not_enough_space
     from crunch.command.init import init
 
     _remember_competition_name(competition_name)
@@ -151,6 +152,8 @@ def init(
             download(repository, force=True)
     except (api.CrunchNotFoundException, api.MissingPhaseDataException):
         download_no_data_available()
+    except NotEnoughSpaceError as error:
+        download_not_enough_space(error, next_step="run `crunch download`")
 
     print("\n---")
     print(f"Success! Your environment has been correctly initialized.")
@@ -179,7 +182,7 @@ def setup(
     model_directory_path: str,
     data_size_variant_raw: str,
 ):
-    from crunch.command.download import download, download_no_data_available
+    from crunch.command.download import download, download_no_data_available, download_not_enough_space
     from crunch.command.setup import setup
 
     _remember_competition_name(competition_name)
@@ -207,6 +210,8 @@ def setup(
             download(repository, force=True)
     except (api.CrunchNotFoundException, api.MissingPhaseDataException):
         download_no_data_available()
+    except NotEnoughSpaceError as error:
+        download_not_enough_space(error, next_step="run `crunch download`")
 
     print("\n---")
     print(f"Success! Your environment has been correctly setup.")
@@ -237,7 +242,7 @@ def setup_notebook(
     clone_token: str,
     project_name: str | None,
 ):
-    from crunch.command.download import download, download_no_data_available
+    from crunch.command.download import download, download_no_data_available, download_not_enough_space
     from crunch.command.setup import setup
 
     _remember_competition_name(competition_name)
@@ -263,6 +268,8 @@ def setup_notebook(
             download(repository, force=True)
     except (api.CrunchNotFoundException, api.MissingPhaseDataException):
         download_no_data_available()
+    except NotEnoughSpaceError as error:
+        download_not_enough_space(error, next_step="run `!crunch download`")
 
     print("\n---")
     print(f"Success! Your environment has been correctly setup.")
@@ -346,14 +353,16 @@ def push(
 @click.option("--round-number", default="@current", show_default=True, help="Round to download the data of.")
 @click.option("--force", is_flag=True, help="Force the download of the data.")
 @click.option("--size-variant", "size_variant_raw", type=click.Choice(DATA_SIZE_VARIANTS), required=False, help="Use alternative version of the data.")
+@click.option("--skip-space-check", is_flag=True, help="Download the data even if there does not seem to be enough space.")
 @click.option("--verbose", is_flag=True, help="Show the details of each file, like where it is downloaded from.")
 def download(
     round_number: "RoundIdentifierType",
     force: bool,
     size_variant_raw: str | None,
+    skip_space_check: bool,
     verbose: bool,
 ):
-    from crunch.command.download import download, download_no_data_available
+    from crunch.command.download import download, download_no_data_available, download_not_enough_space
 
     repository = _open_repository()
 
@@ -370,9 +379,13 @@ def download(
             force,
             size_variant,
             verbose=verbose,
+            check_space=not skip_space_check,
         )
     except (api.CrunchNotFoundException, api.MissingPhaseDataException):
         download_no_data_available()
+    except NotEnoughSpaceError as error:
+        download_not_enough_space(error, next_step="try again, or use `--skip-space-check` to download it anyway")
+        raise click.Abort()
 
 
 @cli.command(help="Convert a notebook to a python script.")

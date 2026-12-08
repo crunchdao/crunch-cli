@@ -7,12 +7,15 @@ import unittest
 import zipfile
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import Mock, patch
 
 import requests
+from click.testing import CliRunner
 
 from crunch.api import DataFile
 from crunch import utils
-from crunch.download import cut_url, download_data_files, download_file, download_files
+from crunch.cli import cli
+from crunch.download import NotEnoughSpaceError, cut_url, download_data_files, download_file, download_files
 from crunch.downloader import prepare_all, save_all
 
 _LOGGER_NAME = "test_download"
@@ -180,6 +183,126 @@ class DownloadDataFilesTest(unittest.TestCase):
 
         with open(path, "rb") as fd:
             self.assertEqual(b"x" * 10, fd.read())
+
+
+class SpaceCheckTest(unittest.TestCase):
+
+    def setUp(self):
+        self._data_directory = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self._data_directory.cleanup()
+
+    def _write(self, name: str, content: bytes):
+        with open(os.path.join(self._data_directory.name, name), "wb") as fd:
+            fd.write(content)
+
+    def _download(self, data_files: dict[str, int], *, available: int, force: bool = False):
+        with patch("crunch.download.shutil.disk_usage", return_value=Mock(free=available)), patch("crunch.download.download_file") as download_file:
+            try:
+                download_data_files(
+                    self._data_directory.name,
+                    {
+                        name: DataFile(name=name, url=f"https://example.com/{name}", size=size, signed=True, compressed=name.endswith(".zip"))
+                        for name, size in data_files.items()
+                    },
+                    force=force,
+                    logger=logging.getLogger(_LOGGER_NAME),
+                    check_space=True,
+                )
+            except NotEnoughSpaceError:
+                download_file.assert_not_called()
+                raise
+
+    def _assert_required(self, expected: int, data_files: dict[str, int], *, force: bool = False):
+        with self.assertRaises(NotEnoughSpaceError) as context:
+            self._download(data_files, available=-1, force=force)
+
+        self.assertEqual(expected, context.exception.required)
+
+    def test_enough_space(self):
+        self._download({"X.parquet": 10, "y.parquet": 20}, available=30)
+
+    def test_not_enough_space(self):
+        with self.assertRaises(NotEnoughSpaceError) as context:
+            self._download({"X.parquet": 10_000_000, "y.parquet": 20_000_000}, available=29_999_999)
+
+        self.assertEqual("30 MB required, 30 MB available", str(context.exception))
+
+    def test_archive_is_kept_until_uncompressed(self):
+        self._assert_required(100 + 250, {"X.zip": 100})
+
+    def test_archive_is_deleted_before_the_next_file(self):
+        self._assert_required(250 + 100 + 250, {"X.zip": 100, "y.zip": 100})
+        self._assert_required(100 + 250, {"X.zip": 100, "y.parquet": 50})
+
+    def test_not_given_by_the_server(self):
+        self._assert_required(10, {"X.parquet": 10, "y.parquet": -1})
+
+    def test_already_up_to_date(self):
+        self._write("X.parquet", b"x" * 10)
+        self._write(".y.zip.uncompressed", b"100")
+
+        self._assert_required(0, {"X.parquet": 10, "y.zip": 100})
+
+    def test_downloaded_but_not_uncompressed(self):
+        self._write("X.zip", b"x" * 100)
+
+        self._assert_required(250, {"X.zip": 100})
+
+    def test_force_replaces_the_previous_files(self):
+        self._write("X.parquet", b"x" * 10)
+        self._write(".y.zip.uncompressed", b"100")
+
+        self._assert_required(10, {"X.parquet": 10}, force=True)
+        self._assert_required(100 + 250, {"X.parquet": 10, "y.zip": 100, "z.parquet": 300}, force=True)
+
+
+class SpaceCheckCommandTest(unittest.TestCase):
+
+    def _invoke(self, *arguments: str):
+        error = NotEnoughSpaceError(30_000_000, 10_000_000)
+
+        with (
+            patch("crunch.command.init.init"),
+            patch("crunch.command.setup.setup"),
+            patch("crunch.cli._open_repository"),
+            patch("crunch.command.download.download", side_effect=error) as download,
+        ):
+            result = CliRunner().invoke(cli, arguments)
+
+        download.assert_called_once()
+        self.assertIn("Not enough space to download the data: about 30 MB required, 10 MB available.", result.output)
+
+        return result, download
+
+    def test_setup_is_not_blocked(self):
+        for command in ("init", "setup"):
+            with self.subTest(command):
+                result, _ = self._invoke(command, "--token", "token", "synth", "default")
+
+                self.assertEqual(0, result.exit_code)
+                self.assertIn("Free some space, then run `crunch download`.", result.output)
+                self.assertIn("Success!", result.output)
+
+    def test_setup_notebook_is_not_blocked(self):
+        result, _ = self._invoke("setup-notebook", "synth", "token")
+
+        self.assertEqual(0, result.exit_code)
+        self.assertIn("Free some space, then run `!crunch download`.", result.output)
+        self.assertIn("Success!", result.output)
+
+    def test_download_fails(self):
+        result, download = self._invoke("download")
+
+        self.assertEqual(1, result.exit_code)
+        self.assertIn("--skip-space-check", result.output)
+        self.assertTrue(download.call_args.kwargs["check_space"])
+
+    def test_download_can_skip_the_check(self):
+        _, download = self._invoke("download", "--skip-space-check")
+
+        self.assertFalse(download.call_args.kwargs["check_space"])
 
 
 class _QuietRequestHandler(SimpleHTTPRequestHandler):
