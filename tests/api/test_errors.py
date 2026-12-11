@@ -44,3 +44,15 @@ class ErrorsTest(unittest.TestCase):
             "datacrunch",
             error.competition_name
         )
+
+    def test_convert_successful_submission_limit_error(self):
+        error = api.convert_error({
+            "code": "SUCCESSFUL_SUBMISSION_LIMIT_EXCEEDED",
+            "message": "too many successful submissions",
+            "limit": 10,
+            "resetsAt": "2027-01-03T17:00:00",
+        })
+
+        assert isinstance(error, api.SuccessfulSubmissionLimitExceededException)
+        self.assertEqual(10, error.limit)
+        self.assertEqual("2027-01-03T17:00:00", error.resets_at)

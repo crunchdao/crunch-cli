@@ -26,6 +26,10 @@ def quota(
     submissions_per_day = submit.submissions_per_day
     print(f"  submissions per day: {submissions_per_day.current}/{submissions_per_day.maximum} ({_remaining_submissions_text(submissions_per_day)})")
 
+    successful_submissions_per_crunch = submit.successful_submissions_per_crunch
+    if successful_submissions_per_crunch is not None:
+        print(f"  successful submissions per week: {successful_submissions_per_crunch.current}/{successful_submissions_per_crunch.maximum} ({_remaining_successful_submissions_text(successful_submissions_per_crunch)})")
+
     print()
     print("compute quota:")
     print(f"  available: {compute.available}{' (not enforced, the limit is bypassed)' if compute.bypass else ''}")
@@ -45,6 +49,9 @@ def quota(
 
         print(f"  - The submission per day counter resets at midnight UTC.")
 
+        if successful_submissions_per_crunch is not None:
+            print(f"  - The successful submission per week counter only counts the submissions with a successful run, and resets at the end of the week.")
+
 
 def _remaining_submissions_text(submissions_per_day: "ProjectSubmitQuotaCountLimit"):
     if submissions_per_day.bypass:
@@ -54,6 +61,19 @@ def _remaining_submissions_text(submissions_per_day: "ProjectSubmitQuotaCountLim
         return "blocked for today"
 
     return f"{submissions_per_day.maximum - submissions_per_day.current} remaining for today"
+
+
+def _remaining_successful_submissions_text(successful_submissions_per_crunch: "ProjectSubmitQuotaCountLimit"):
+    if successful_submissions_per_crunch.bypass:
+        return "not enforced, the limit is bypassed"
+
+    resets_at = successful_submissions_per_crunch.resets_at
+    until = f"until {resets_at:%Y-%m-%d %H:%M} UTC" if resets_at is not None else "until the end of the week"
+
+    if successful_submissions_per_crunch.current >= successful_submissions_per_crunch.maximum:
+        return f"blocked {until}"
+
+    return f"{successful_submissions_per_crunch.maximum - successful_submissions_per_crunch.current} remaining {until}"
 
 
 def _running_text(compute: ProjectComputeQuota):

@@ -226,6 +226,31 @@ class DailySubmissionLimitExceededException(ApiException):
         _print_contact("you should get more")
 
 
+class SuccessfulSubmissionLimitExceededException(ApiException):
+
+    def __init__(
+        self,
+        message: str,
+        limit: int,
+        resets_at: str,
+    ):
+        super().__init__(message)
+
+        self.limit = limit
+        self.resets_at = resets_at
+
+    def print_helper(
+        self,
+        **kwargs: Any,
+    ) -> None:
+        print("Weekly limit of successful submissions reached.")
+
+        print(f"\nCurrent limit: {self.limit}")
+        print(f"Resets at: {self.resets_at.replace('T', ' ')} UTC")
+
+        _print_contact("you should get more")
+
+
 @dataclass
 class ForbiddenRequirement(JsonDataClassMixin):
     name: str
