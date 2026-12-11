@@ -5,11 +5,13 @@ import tempfile
 import threading
 import unittest
 import zipfile
+from contextlib import contextmanager
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
 
 import requests
+import urllib3
 from click.testing import CliRunner
 
 from crunch.api import DataFile
@@ -47,6 +49,64 @@ class DownloadFileTest(unittest.TestCase):
             )
 
         self.assertEqual("403 Client Error: Forbidden for url: https://crunchdao--competition--production.s3.amazonaws.com/file?X-Amz-Algorithm=(hidden)&X-Amz-Date=(hidden)&X-Amz-SignedHeaders=(hidden)&X-Amz-Credential=(hidden)&X-Amz-Expires=(hidden)&X-Amz-Signature=(hidden)", str(context.exception))
+
+
+class InterruptedDownloadTest(unittest.TestCase):
+
+    INTERRUPTED_AFTER = 16 * 1024
+    CONTENT = bytes(range(256)) * 150
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self._path = os.path.join(self._directory.name, "X_train.parquet")
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _InterruptedRequestHandler)
+        self._server.content = self.CONTENT
+        self._server.interrupted_after = self.INTERRUPTED_AFTER
+        self._server.remaining_interruptions = 0
+        self._server.ranges = []
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self._server.shutdown()
+        self._server.server_close()
+        self._directory.cleanup()
+
+    def _download(self, *, interruptions: int, max_retry: int = 10):
+        self._server.remaining_interruptions = interruptions
+
+        with patch("crunch.download.time.sleep") as sleep:
+            download_file(
+                f"http://127.0.0.1:{self._server.server_address[1]}/X_train.parquet",
+                self._path,
+                logger=logging.getLogger(_LOGGER_NAME),
+                progress_bar=False,
+                max_retry=max_retry,
+            )
+
+        with open(self._path, "rb") as fd:
+            self.assertEqual(self.CONTENT, fd.read())
+
+        return [call.args[0] for call in sleep.call_args_list]
+
+    def test_resume(self):
+        delays = self._download(interruptions=2)
+
+        self.assertEqual([None, f"bytes={self.INTERRUPTED_AFTER}-", f"bytes={self.INTERRUPTED_AFTER * 2}-"], self._server.ranges)
+        self.assertEqual([1, 2], delays)
+
+    def test_resume_when_closed_without_error(self):
+        # Same as urllib3 before version 2
+        with patch("urllib3.response.HTTPResponse._error_catcher", _ignore_errors):
+            self._download(interruptions=2)
+
+        self.assertEqual([None, f"bytes={self.INTERRUPTED_AFTER}-", f"bytes={self.INTERRUPTED_AFTER * 2}-"], self._server.ranges)
+
+    def test_too_many_interruptions(self):
+        with self.assertRaises(requests.RequestException):
+            self._download(interruptions=2, max_retry=1)
+
+        self.assertFalse(os.path.exists(self._path))
 
 
 class DownloadDataFilesTest(unittest.TestCase):
@@ -303,6 +363,38 @@ class SpaceCheckCommandTest(unittest.TestCase):
         _, download = self._invoke("download", "--skip-space-check")
 
         self.assertFalse(download.call_args.kwargs["check_space"])
+
+
+class _InterruptedRequestHandler(BaseHTTPRequestHandler):
+
+    def do_GET(self) -> None:
+        requested_range = self.headers.get("Range")
+        self.server.ranges.append(requested_range)
+
+        start = int(requested_range.removeprefix("bytes=").removesuffix("-")) if requested_range else 0
+        content = self.server.content[start:]
+
+        self.send_response(206 if requested_range else 200)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+
+        if self.server.remaining_interruptions:
+            self.server.remaining_interruptions -= 1
+            content = content[:self.server.interrupted_after]
+
+        self.wfile.write(content)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@contextmanager
+def _ignore_errors(response: object):
+    try:
+        yield
+    except urllib3.exceptions.IncompleteRead:
+        pass
 
 
 class _QuietRequestHandler(SimpleHTTPRequestHandler):

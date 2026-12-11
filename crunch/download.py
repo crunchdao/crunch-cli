@@ -29,6 +29,8 @@ __all__ = [
 # The server only gives the size of the archives
 _ESTIMATED_UNCOMPRESSED_RATIO = 2.5
 
+_MAXIMUM_RETRY_DELAY = 30
+
 
 class NotEnoughSpaceError(Exception):
 
@@ -62,6 +64,7 @@ def download_file(
     verbose: bool = False,
     progress_bar: bool = True,
     max_retry: int = 10,
+    timeout: float = 30,
     session: "requests.Session | None" = None,
 ):
     import requests
@@ -75,7 +78,7 @@ def download_file(
     # With an encoded response, like GitHub's gzip, the length and the range count the encoded bytes while the progress counts the decoded ones
     session.headers["Accept-Encoding"] = "identity"
 
-    response = session.get(url, stream=True)
+    response = session.get(url, stream=True, timeout=timeout)
 
     try:
         _safely_raise_for_status(response)
@@ -117,7 +120,7 @@ def download_file(
                             # Already for a retry.
                             "Range": f"bytes={total_read}-",
                         },
-                        timeout=30,
+                        timeout=timeout,
                     )
 
                     _safely_raise_for_status(response)
@@ -137,13 +140,17 @@ def download_file(
                             progress.update(chunk_size)
                             fd.write(chunk)
 
+                    # Before version 2, urllib3 does not raise when the connection is closed too early
+                    if file_length is not None and total_read < file_length:
+                        raise requests.exceptions.ConnectionError(f"connection closed after {total_read} of {file_length} bytes")
+
                     break
-                except requests.exceptions.ConnectionError as error:
+                except (requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError) as error:
                     if last:
                         raise
 
                     logger.warning(f"{path}: retrying {retry + 1}/{max_retry} at {total_read} bytes because of {error.__class__.__name__}: {str(error) or '(no message)'}")
-                    time.sleep(1)
+                    time.sleep(min(2 ** retry, _MAXIMUM_RETRY_DELAY))
                 finally:
                     if response is not None:
                         response.close()
