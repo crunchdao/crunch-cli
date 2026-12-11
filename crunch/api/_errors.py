@@ -388,15 +388,6 @@ class NeverSubmittedException(ApiException):
         raise NotImplementedError()
 
 
-class EncryptedSubmissionException(ApiException):
-
-    def print_helper(
-        self,
-        **kwargs: Any,
-    ) -> None:
-        raise NotImplementedError()
-
-
 class PendingRuntimeAccessRequestException(ApiException):
 
     def __init__(

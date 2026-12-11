@@ -93,7 +93,6 @@ from crunch.api._errors import CrunchNotPublishedException as CrunchNotPublished
 from crunch.api._errors import CurrentPhaseNotFoundException as CurrentPhaseNotFoundException
 from crunch.api._errors import CurrentRoundNotFoundException as CurrentRoundNotFoundException
 from crunch.api._errors import DailySubmissionLimitExceededException as DailySubmissionLimitExceededException
-from crunch.api._errors import EncryptedSubmissionException as EncryptedSubmissionException
 from crunch.api._errors import ForbiddenLibraryException as ForbiddenLibraryException
 from crunch.api._errors import InternalServerException as InternalServerException
 from crunch.api._errors import InvalidProjectTokenException as InvalidProjectTokenException

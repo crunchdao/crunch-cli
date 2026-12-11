@@ -57,8 +57,6 @@ class Competition(ApiModel):
     only_team_leader: bool
     max_team_size: int
     project_creation_limit: int
-    encrypt_submissions: bool
-    phala_key_url: str | None
     hide_train_frequency: bool
     hide_force_first_train: bool
 
