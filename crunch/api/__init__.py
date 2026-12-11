@@ -118,6 +118,7 @@ from crunch.api._errors import RunNotSuccessfulException as RunNotSuccessfulExce
 from crunch.api._errors import RuntimeDefinitionNotFoundException as RuntimeDefinitionNotFoundException
 from crunch.api._errors import SubmissionCustomCheckFailedException as SubmissionCustomCheckFailedException
 from crunch.api._errors import SubmissionNotFoundException as SubmissionNotFoundException
+from crunch.api._errors import SuccessfulSubmissionLimitExceededException as SuccessfulSubmissionLimitExceededException
 from crunch.api._errors import SubmissionTooBigException as SubmissionTooBigException
 from crunch.api._errors import ValidationFailedException as ValidationFailedException
 from crunch.api._errors import convert_error as convert_error

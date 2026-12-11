@@ -22,6 +22,7 @@ class ProjectSubmitQuotaCountLimit(JsonDataClassMixin):
     current: int
     maximum: int
     bypass: bool
+    resets_at: datetime | None = None
 
 
 @dataclass
@@ -31,6 +32,7 @@ class ProjectSubmitQuota(JsonDataClassMixin):
     notebook_file: ProjectSubmitQuotaFileLimit
     prediction_file: ProjectSubmitQuotaFileLimit
     submissions_per_day: ProjectSubmitQuotaCountLimit
+    successful_submissions_per_crunch: ProjectSubmitQuotaCountLimit | None = None
 
 
 @dataclass
