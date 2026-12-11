@@ -135,7 +135,6 @@ class Upload(ApiModel):
     id: str
     name: str
     size: int
-    encrypted: bool
     media_type: str
     chunked: bool
     status: UploadStatus
@@ -201,7 +200,6 @@ class UploadCollection(ApiCollection[Upload]):
         *,
         name: str,
         size: int,
-        encrypted: bool = False,
         preferred_chunk_size: int | None = None,
     ) -> Upload:
         return self.from_dict(self.client.api.post_json(
@@ -209,7 +207,6 @@ class UploadCollection(ApiCollection[Upload]):
             json={
                 "name": name,
                 "size": size,
-                "encrypted": encrypted,
                 "preferredChunkSize": preferred_chunk_size,
             },
         ))
@@ -255,7 +252,6 @@ class UploadCollection(ApiCollection[Upload]):
         upload = self.create(
             name=name,
             size=size,
-            encrypted=False,
             preferred_chunk_size=preferred_chunk_size,
         )
 

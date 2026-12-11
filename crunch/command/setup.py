@@ -80,7 +80,4 @@ def setup(
     except api.NeverSubmittedException:
         print(f"setup: you appear to have never submitted code before")
 
-    except api.EncryptedSubmissionException:
-        print(f"setup: you appear to have submitted an encrypted submission")
-
     return repository

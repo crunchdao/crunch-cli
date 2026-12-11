@@ -4,7 +4,6 @@ from typing import TYPE_CHECKING, Any, Iterable, Sequence
 import click
 
 from crunch import store
-from crunch.api import EncryptedSubmissionException
 from crunch.command._common import get_cli_logger, get_project, get_submission, reformat_datetime
 from crunch.constants import DOT_CRUNCH_DIRECTORY, DOT_DATA_DIRECTORY, DOT_PREDICTION_DIRECTORY, SUBMISSION_MESSAGE_LENGTH
 from crunch.download import download_files
@@ -185,14 +184,10 @@ def submission_checkout(
 
     submission = get_submission(get_project(repository), submission_identifier)
 
-    try:
-        urls = submission.project.clone(
-            submission_number=submission.number,
-            include_model=True,
-        )
-    except EncryptedSubmissionException:
-        print(f"checkout: submission #{submission.number} is encrypted and cannot be checked out")
-        raise click.Abort()
+    urls = submission.project.clone(
+        submission_number=submission.number,
+        include_model=True,
+    )
 
     if requested_paths is not None:
         selected_paths: set[str] = set()
