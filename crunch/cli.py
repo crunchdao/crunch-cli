@@ -349,6 +349,34 @@ def push(
         )
 
 
+@cli.command(help="Send the new submission of your prediction files, if the competition accepts them. Every file of DIRECTORY (by default, the `prediction/` directory of the project) is sent, except the ones ignored by a `.gitignore` inside it.")
+@click.option("-m", "--message", default=None, help=f"Specify the change of your predictions. (like a commit message, limited to {constants.SUBMISSION_MESSAGE_LENGTH} characters)")
+@click.option("--dry", is_flag=True, help="Prepare file but do not really create the submission.")
+@click.argument("prediction_directory_path", metavar="[DIRECTORY]", type=click.Path(exists=True, file_okay=False), required=False)
+def push_prediction(
+    message: str | None,
+    dry: bool,
+    prediction_directory_path: str | None,
+):
+    from crunch.command.push import push_prediction
+
+    if message is None:
+        message = "" if dry else str(click.prompt("Message (empty for none)", default="", show_default=False))
+
+    # resolved before moving to the project's root
+    if prediction_directory_path is not None:
+        prediction_directory_path = os.path.abspath(prediction_directory_path)
+
+    repository = _open_repository()
+
+    push_prediction(
+        repository=repository,
+        message=message,
+        prediction_directory_path=prediction_directory_path or repository.prediction_directory_path,
+        dry=dry,
+    )
+
+
 @cli.command(help="Download the data locally.")
 @click.option("--round-number", default="@current", show_default=True, help="Round to download the data of.")
 @click.option("--force", is_flag=True, help="Force the download of the data.")
