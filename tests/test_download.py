@@ -7,6 +7,7 @@ import unittest
 import zipfile
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 from unittest.mock import Mock, patch
 
 import requests
@@ -16,6 +17,7 @@ from crunch.api import DataFile
 from crunch import utils
 from crunch.cli import cli
 from crunch.download import NotEnoughSpaceError, cut_url, download_data_files, download_file, download_files
+from crunch.download import _is_range_signed  # pyright: ignore[reportPrivateUsage]
 from crunch.downloader import prepare_all, save_all
 
 _LOGGER_NAME = "test_download"
@@ -83,7 +85,7 @@ class DownloadDataFilesTest(unittest.TestCase):
         self._served_directory.cleanup()
         self._data_directory.cleanup()
 
-    def _download(self, *, verbose: bool = False, force: bool = False):
+    def _download(self, *, verbose: bool = False, force: bool = False, connections: int = 1):
         logger = logging.getLogger(_LOGGER_NAME)
 
         with self.assertLogs(logger) as logs:
@@ -94,6 +96,7 @@ class DownloadDataFilesTest(unittest.TestCase):
                 logger=logger,
                 verbose=verbose,
                 progress_bar=False,
+                connections=connections,
             )
 
         return paths, [record.getMessage().replace(self._data_directory.name, "data") for record in logs.records]
@@ -129,15 +132,40 @@ class DownloadDataFilesTest(unittest.TestCase):
 
         self.assertEqual(["data: 2 file(s) downloaded"], messages)
 
+    def test_parts_directory(self):
+        self._data_files = {
+            "X_train": DataFile(name="nested/X_train.parquet", url=self._data_files["X_train"].url, size=10, signed=True, compressed=False),
+        }
+
+        with patch("crunch.download.mkstemp", wraps=tempfile.mkstemp) as mocked_mkstemp:
+            paths, _ = self._download()
+
+        self.assertEqual(os.path.join(self._data_directory.name, ".parts", "nested"), mocked_mkstemp.call_args.kwargs["dir"])
+        self.assertEqual("X_train.parquet.part-", mocked_mkstemp.call_args.kwargs["prefix"])
+
+        self.assertEqual(["nested"], os.listdir(self._data_directory.name))
+        self.assertEqual(["X_train.parquet"], os.listdir(os.path.dirname(paths["X_train"])))
+
+    def test_connections(self):
+        paths, messages = self._download(connections=4)
+
+        self.assertEqual(["data: 2 file(s) downloaded"], messages)
+
+        with open(paths["X_train"], "rb") as fd:
+            self.assertEqual(b"x" * 10, fd.read())
+
+        with open(os.path.join(self._data_directory.name, "y_train.parquet"), "rb") as fd:
+            self.assertEqual(b"y" * 5, fd.read())
+
     def test_verbose(self):
         _, messages = self._download(verbose=True)
 
         self.assertEqual(
             [
+                f"{os.path.join('data', 'X_test.parquet')}: skip, not given by the server",
                 f"{os.path.join('data', 'X_train.parquet')}: download from http:127.0.0.1:{self._server.server_address[1]}/competitions/structural-break/X_train.parquet (10 bytes)",
                 f"{os.path.join('data', 'y_train.zip')}: download from http:127.0.0.1:{self._server.server_address[1]}/competitions/structural-break/y_train.zip ({self._archive_size} bytes)",
                 f"{os.path.join('data', 'y_train.zip')}: uncompress",
-                f"{os.path.join('data', 'X_test.parquet')}: skip, not given by the server",
                 "data: 2 file(s) downloaded",
             ],
             messages,
@@ -185,6 +213,140 @@ class DownloadDataFilesTest(unittest.TestCase):
             self.assertEqual(b"x" * 10, fd.read())
 
 
+@patch("crunch.download._PIECE_SIZE", 512)
+@patch("crunch.download._CHUNK_SIZE", 64)
+@patch("crunch.download._MAX_RETRY_DELAY", 0)
+class DownloadPiecesTest(unittest.TestCase):
+    """With pieces of 512 bytes, the first file is split into 4 pieces, and the second one fits in one."""
+
+    def setUp(self):
+        self._served_directory = tempfile.TemporaryDirectory()
+        self._data_directory = tempfile.TemporaryDirectory()
+
+        self._contents = {
+            "X_train.parquet": bytes(range(256)) * 8,
+            "y_train.parquet": bytes(reversed(range(256))) * 2,
+        }
+
+        for name, content in self._contents.items():
+            with open(os.path.join(self._served_directory.name, name), "wb") as fd:
+                fd.write(content)
+
+        self._ranges: list[tuple[str, str | None]] = []
+        self._failures = _Failures()
+        handler = partial(_RangeRequestHandler, directory=self._served_directory.name, ranges=self._ranges, failures=self._failures)
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+        self._base_url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._url = f"{self._base_url}/X_train.parquet"
+        self._path = os.path.join(self._data_directory.name, "X_train.parquet")
+
+    def tearDown(self):
+        self._server.shutdown()
+        self._server.server_close()
+        self._served_directory.cleanup()
+        self._data_directory.cleanup()
+
+    def _download(self, url: str, connections: int):
+        download_file(
+            url,
+            self._path,
+            logger=logging.getLogger(_LOGGER_NAME),
+            progress_bar=False,
+            connections=connections,
+        )
+
+        with open(self._path, "rb") as fd:
+            return fd.read()
+
+    def _range_headers(self, name: str = "X_train.parquet"):
+        return [range_header for requested_name, range_header in self._ranges if requested_name == name]
+
+    def test_large_file_is_split(self):
+        self.assertEqual(self._contents["X_train.parquet"], self._download(self._url, connections=4))
+
+        range_headers = self._range_headers()
+        self.assertEqual("bytes=0-0", range_headers[0])
+        self.assertEqual(_SPLIT_RANGE_HEADERS, sorted(range_headers[1:], key=_range_start))
+
+    def test_one_connection(self):
+        self.assertEqual(self._contents["X_train.parquet"], self._download(self._url, connections=1))
+
+        self.assertEqual([None], self._range_headers())
+
+    def test_range_is_signed(self):
+        url = f"{self._url}?X-Amz-SignedHeaders=host%3Brange&X-Amz-Signature=AAAA"
+
+        self.assertEqual(self._contents["X_train.parquet"], self._download(url, connections=4))
+
+        self.assertEqual([None], self._range_headers())
+
+    def test_small_file_is_not_asked_for_its_size(self):
+        logger = logging.getLogger(_LOGGER_NAME)
+        data_files = {
+            name: DataFile(name=name, url=f"{self._base_url}/{name}", size=len(content), signed=True, compressed=False)
+            for name, content in self._contents.items()
+        }
+
+        with self.assertLogs(logger):
+            paths = download_data_files(self._data_directory.name, data_files, force=False, logger=logger, progress_bar=False, connections=4)
+
+        for name, content in self._contents.items():
+            with open(paths[name], "rb") as fd:
+                self.assertEqual(content, fd.read())
+
+        self.assertEqual(["bytes=0-0"] + _SPLIT_RANGE_HEADERS, sorted(self._range_headers(), key=_range_start))
+        self.assertEqual([None], self._range_headers("y_train.parquet"))
+
+    def test_server_error_is_retried(self):
+        self._failures.status, self._failures.count = 503, 2
+
+        with self.assertLogs(_LOGGER_NAME, logging.WARNING) as logs:
+            self.assertEqual(self._contents["X_train.parquet"], self._download(self._url, connections=4))
+
+        self.assertEqual(2, len(logs.records))
+        self.assertIn("retrying 1/10 because of HTTPError: 503 Server Error", logs.output[0])
+
+    def test_incomplete_piece_is_downloaded_again(self):
+        self._failures.truncated_count = 1
+
+        with self.assertLogs(_LOGGER_NAME, logging.WARNING) as logs:
+            self.assertEqual(self._contents["X_train.parquet"], self._download(self._url, connections=4))
+
+        self.assertEqual(1, len(logs.records))
+        self.assertIn("because of _IncompletePieceError: 502 bytes received instead of 512", logs.output[0])
+
+    def test_failed_piece_is_not_moved_into_place(self):
+        self._failures.status, self._failures.count = 403, 1
+
+        with self.assertRaises(requests.HTTPError):
+            self._download(self._url, connections=4)
+
+        self.assertEqual([], os.listdir(self._data_directory.name))
+
+
+_SPLIT_RANGE_HEADERS = ["bytes=0-511", "bytes=512-1023", "bytes=1024-1535", "bytes=1536-2047"]
+
+
+def _range_start(range_header: str | None):
+    assert range_header is not None
+
+    start, end = range_header.removeprefix("bytes=").split("-")
+    return int(start), int(end)
+
+
+class IsRangeSignedTest(unittest.TestCase):
+
+    def test_not_signed(self):
+        self.assertFalse(_is_range_signed("https://example.com/file"))
+        self.assertFalse(_is_range_signed("https://example.com/file?X-Amz-SignedHeaders=host&X-Amz-Signature=AAAA"))
+
+    def test_signed(self):
+        self.assertTrue(_is_range_signed("https://example.com/file?X-Amz-SignedHeaders=host%3Brange&X-Amz-Signature=AAAA"))
+        self.assertTrue(_is_range_signed("https://example.com/file?X-Goog-SignedHeaders=host;range"))
+
+
 class SpaceCheckTest(unittest.TestCase):
 
     def setUp(self):
@@ -198,7 +360,7 @@ class SpaceCheckTest(unittest.TestCase):
             fd.write(content)
 
     def _download(self, data_files: dict[str, int], *, available: int, force: bool = False):
-        with patch("crunch.download.shutil.disk_usage", return_value=Mock(free=available)), patch("crunch.download.download_file") as download_file:
+        with patch("crunch.download.shutil.disk_usage", return_value=Mock(free=available)), patch("crunch.download._Downloader.run") as run:
             try:
                 download_data_files(
                     self._data_directory.name,
@@ -211,7 +373,7 @@ class SpaceCheckTest(unittest.TestCase):
                     check_space=True,
                 )
             except NotEnoughSpaceError:
-                download_file.assert_not_called()
+                run.assert_not_called()
                 raise
 
     def _assert_required(self, expected: int, data_files: dict[str, int], *, force: bool = False):
@@ -312,3 +474,66 @@ class _QuietRequestHandler(SimpleHTTPRequestHandler):
 
     def log_message(self, format: str, *args: object) -> None:
         pass
+
+
+class _Failures:
+    """For the pieces, not the request asking for the size: answers `count` of them with `status`, then cuts `truncated_count` of them 10 bytes short."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.status = 500
+        self.count = 0
+        self.truncated_count = 0
+
+
+class _RangeRequestHandler(_QuietRequestHandler):
+    """`SimpleHTTPRequestHandler` ignores the `Range` header."""
+
+    def __init__(self, *args: Any, ranges: list[tuple[str, str | None]], failures: _Failures, **kwargs: Any):
+        self._ranges = ranges
+        self._failures = failures
+
+        super().__init__(*args, **kwargs)
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        range_header = self.headers.get("Range")
+        self._ranges.append((path.rsplit("/", 1)[-1], range_header))
+
+        with open(self.translate_path(path), "rb") as fd:
+            content = fd.read()
+
+        truncated = False
+        if range_header not in (None, "bytes=0-0"):
+            with self._failures.lock:
+                if self._failures.count:
+                    self._failures.count -= 1
+                    self.send_error(self._failures.status)
+                    return
+
+                if self._failures.truncated_count:
+                    self._failures.truncated_count -= 1
+                    truncated = True
+
+        if range_header is None:
+            self.send_response(200)
+        else:
+            start, end = range_header.removeprefix("bytes=").split("-")
+            start, end = int(start), int(end) if end else len(content) - 1
+
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(content)}")
+            content = content[start:end + 1]
+
+        if truncated:
+            content = content[:-10]
+
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+
+        try:
+            for start in range(0, len(content), 64):
+                self.wfile.write(content[start:start + 64])
+        except ConnectionError:
+            pass

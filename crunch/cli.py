@@ -52,7 +52,7 @@ def _remember_competition_name(competition_name: str) -> None:
     click.get_current_context().meta[_COMPETITION_NAME_META_KEY] = competition_name
 
 
-_connections_option = click.option("--connections", type=click.IntRange(min=1), default=DEFAULT_DOWNLOAD_CONNECTIONS, show_default=True, help="Number of connections to download the data with, shared by the files.")
+_connections_option = click.option("--connections", type=click.IntRange(min=1), default=DEFAULT_DOWNLOAD_CONNECTIONS, show_default=True, help="Number of connections to download each file with, by pieces.")
 _token_option = click.option("--token", "clone_token", required=True, help=f"Clone token to use, or `{API_KEY_CLONE_TOKEN}` to authenticate with the CRUNCH_API_KEY secret of the notebook platform (Kaggle, Colab, ...).")
 
 

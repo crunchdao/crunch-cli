@@ -1,6 +1,5 @@
 import logging
 import os
-import threading
 import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
@@ -198,7 +197,6 @@ def _download_data_file(
         force=force,
         logger=logger,
         verbose=verbose,
-        uncompress_lock=threading.Lock(),
     )
 
     if download is None:
