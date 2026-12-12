@@ -36,11 +36,17 @@ class NotEnoughSpaceError(Exception):
         self,
         required: int,
         available: int,
+        minimum_free_space: int = 0,
     ):
-        super().__init__(f"{format_size(required)} required, {format_size(available)} available")
+        message = f"{format_size(required)} required, {format_size(available)} available"
+        if minimum_free_space:
+            message += f", {format_size(minimum_free_space)} to keep free"
+
+        super().__init__(message)
 
         self.required = required
         self.available = available
+        self.minimum_free_space = minimum_free_space
 
 
 def cut_url(url: str):
@@ -185,12 +191,14 @@ def download_data_files(
     progress_bar: bool = True,
     delete_other_uncompressed_markers: bool = False,
     check_space: bool = False,
+    minimum_free_space: int = 0,
 ) -> dict[str, str]:
     """
     Downloads the data files that are not up to date, and uncompresses the compressed ones.
     Returns the paths of the files given by the server, by key.
 
-    With `check_space`, raises a `NotEnoughSpaceError` before downloading anything if the files are not expected to fit.
+    With `check_space`, raises a `NotEnoughSpaceError` before downloading anything if the files are not expected to fit while leaving `minimum_free_space` bytes free.
+    Nothing is checked when every file is up to date.
     """
 
     paths = {
@@ -202,8 +210,8 @@ def download_data_files(
         required = _estimate_required_space(data_files, paths, force=force)
         available = shutil.disk_usage(data_directory_path).free
 
-        if required > available:
-            raise NotEnoughSpaceError(required, available)
+        if required and required + minimum_free_space > available:
+            raise NotEnoughSpaceError(required, available, minimum_free_space)
 
     if delete_other_uncompressed_markers:
         _delete_other_uncompressed_markers(

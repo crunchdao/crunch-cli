@@ -197,7 +197,7 @@ class SpaceCheckTest(unittest.TestCase):
         with open(os.path.join(self._data_directory.name, name), "wb") as fd:
             fd.write(content)
 
-    def _download(self, data_files: dict[str, int], *, available: int, force: bool = False):
+    def _download(self, data_files: dict[str, int], *, available: int, force: bool = False, minimum_free_space: int = 0):
         with patch("crunch.download.shutil.disk_usage", return_value=Mock(free=available)), patch("crunch.download.download_file") as download_file:
             try:
                 download_data_files(
@@ -209,6 +209,7 @@ class SpaceCheckTest(unittest.TestCase):
                     force=force,
                     logger=logging.getLogger(_LOGGER_NAME),
                     check_space=True,
+                    minimum_free_space=minimum_free_space,
                 )
             except NotEnoughSpaceError:
                 download_file.assert_not_called()
@@ -229,6 +230,15 @@ class SpaceCheckTest(unittest.TestCase):
 
         self.assertEqual("30 MB required, 30 MB available", str(context.exception))
 
+    def test_minimum_free_space(self):
+        self._download({"X.parquet": 10_000_000, "y.parquet": 20_000_000}, available=80_000_000, minimum_free_space=50_000_000)
+
+        with self.assertRaises(NotEnoughSpaceError) as context:
+            self._download({"X.parquet": 10_000_000, "y.parquet": 20_000_000}, available=79_999_999, minimum_free_space=50_000_000)
+
+        self.assertEqual(50_000_000, context.exception.minimum_free_space)
+        self.assertEqual("30 MB required, 80 MB available, 50 MB to keep free", str(context.exception))
+
     def test_archive_is_kept_until_uncompressed(self):
         self._assert_required(100 + 250, {"X.zip": 100})
 
@@ -243,7 +253,8 @@ class SpaceCheckTest(unittest.TestCase):
         self._write("X.parquet", b"x" * 10)
         self._write(".y.zip.uncompressed", b"100")
 
-        self._assert_required(0, {"X.parquet": 10, "y.zip": 100})
+        # Nothing to download, so nothing to check, even below the minimum
+        self._download({"X.parquet": 10, "y.zip": 100}, available=0, minimum_free_space=1_000)
 
     def test_downloaded_but_not_uncompressed(self):
         self._write("X.zip", b"x" * 100)
