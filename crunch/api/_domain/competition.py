@@ -59,6 +59,7 @@ class Competition(ApiModel):
     project_creation_limit: int
     hide_train_frequency: bool
     hide_force_first_train: bool
+    allow_predictions: bool
 
     client = Parent["Client"]()
 

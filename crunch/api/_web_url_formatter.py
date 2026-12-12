@@ -69,6 +69,16 @@ class WebUrlFormatter:
     ) -> str:
         return self._format("competitions", competition_name, "projects", user_id, project_name, "submissions", submission_number)
 
+    def run(
+        self,
+        competition_name: str,
+        *,
+        user_login: str,
+        project_name: str,
+        run_id: int,
+    ) -> str:
+        return self._format("competitions", competition_name, "models", user_login, project_name, "runs", run_id)
+
     def create_run(
         self,
         competition_name: str,

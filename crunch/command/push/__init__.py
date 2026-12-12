@@ -1,17 +1,19 @@
 import os
 import re
 import sys
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from enum import Enum, auto
 from io import BytesIO
-from typing import BinaryIO, Callable, Literal, overload
+from typing import BinaryIO, Callable, Generator, Literal, overload
 
 import click
 
 from crunch import store
-from crunch.api import Client, ForbiddenLibraryException, Submission, SubmissionType, Upload, UploadStatus, WebUrlFormatter
+from crunch.api import ApiException, Client, DailySubmissionLimitExceededException, ForbiddenLibraryException, PredictionSubmissionNotAllowedException, ProjectSubmitQuota, Run, Submission, SubmissionTooBigException, SubmissionType, SuccessfulSubmissionLimitExceededException, Upload, UploadStatus, WebUrlFormatter
 from crunch.command._common import get_cli_logger
-from crunch.constants import COLAB_DETECTION_ENV_VAR, COLAB_IGNORED_CODE_FILES, IGNORED_CODE_FILES, IGNORED_MODEL_FILES, REQUIREMENTS_TXT, SUBMISSION_MESSAGE_LENGTH
+from crunch.constants import COLAB_DETECTION_ENV_VAR, COLAB_IGNORED_CODE_FILES, DEFAULT_MAIN_FILE_PATH, IGNORED_CODE_FILES, IGNORED_MODEL_FILES, REQUIREMENTS_TXT, SUBMISSION_MESSAGE_LENGTH
 from crunch.external.humanfriendly import format_size, format_timespan
 from crunch.repository import Repository
 from crunch.utils import to_unix_path
@@ -20,6 +22,11 @@ from ._cache import FileUploadCache, NoUploadCache, UploadCache, to_modification
 
 
 DEFAULT_FREEZE_OPT_OUT_HINT = "--no-pip-freeze"
+
+_PREFERRED_CHUNK_SIZE = 50_000_000
+
+_RUN_WAIT_SECONDS = 3
+_RUN_WAIT_INTERVAL_SECONDS = 0.5
 
 
 class RequirementsMode(Enum):
@@ -100,7 +107,7 @@ def _list_files(
             relative_path = to_unix_path(os.path.join(root, file))
             absolute_path = to_unix_path(os.path.join(directory_path, relative_path))
 
-            if any(is_ignored(relative_path)):
+            if any(is_ignored(absolute_path)):
                 continue
 
             found_files[relative_path] = absolute_path
@@ -154,6 +161,19 @@ def list_model_files(
         model_directory_path,
         IGNORED_MODEL_FILES,
         use_parent_gitignore=True,
+    )
+
+
+def list_prediction_files(
+    prediction_directory_path: str,
+):
+    # only the `.gitignore` files of the prediction directory apply, not the project's, which often ignores the predictions
+    return _list_files(
+        prediction_directory_path,
+        [
+            *IGNORED_MODEL_FILES,
+            ".gitignore",
+        ],
     )
 
 
@@ -427,10 +447,7 @@ def push(
     excluded_patterns: list[str] | None = None,
     excluded_patterns_directory_path: str | None = None,
 ) -> Submission | None:
-    message_length = len(message)
-    if message_length > SUBMISSION_MESSAGE_LENGTH:
-        print(f"submission: message too long: {message_length}/{SUBMISSION_MESSAGE_LENGTH}", file=sys.stderr)
-        raise click.Abort()
+    _ensure_message_length(message)
 
     submission_directory_path = repository.root_directory_path
 
@@ -442,26 +459,17 @@ def push(
     client, project = repository.create_client()
     competition = project.competition
 
-    preferred_chunk_size = 50_000_000
-
-    keep_cached = not dry
-    upload_cache: UploadCache = (
-        FileUploadCache.load(repository, client)
-        if keep_cached
-        else NoUploadCache()
-    )
-
     code_files: dict[str, Upload] = {}
     model_files: dict[str, Upload] = {}
 
-    try:
+    with _open_upload_cache(repository, client, dry=dry, uploads=[code_files, model_files]) as upload_cache:
         _upload_files(
             group_name="code",
             storage=code_files,
             found_files=found_code_files,
             dry=dry,
             client=client,
-            preferred_chunk_size=preferred_chunk_size,
+            preferred_chunk_size=_PREFERRED_CHUNK_SIZE,
             requirements_mode=RequirementsMode.FREEZE if include_installed_packages_version else RequirementsMode.INCLUDE,
             upload_cache=upload_cache,
             freeze_opt_out_hint=freeze_opt_out_hint,
@@ -473,7 +481,7 @@ def push(
             found_files=list_model_files(submission_directory_path, model_directory_relative_path),
             dry=dry,
             client=client,
-            preferred_chunk_size=preferred_chunk_size,
+            preferred_chunk_size=_PREFERRED_CHUNK_SIZE,
             requirements_mode=RequirementsMode.IGNORE,
             upload_cache=upload_cache,
         )
@@ -497,11 +505,125 @@ def push(
             _print_success(submission)
 
         return submission
+
+
+def push_prediction(
+    *,
+    repository: Repository,
+    message: str,
+    prediction_directory_path: str,
+    dry: bool,
+) -> Submission | None:
+    _ensure_message_length(message)
+
+    client, project = repository.create_client()
+    competition = project.competition
+
+    if not competition.allow_predictions:
+        raise PredictionSubmissionNotAllowedException("prediction submissions are not allowed")
+
+    found_prediction_files = list_prediction_files(prediction_directory_path)
+    if not found_prediction_files:
+        print(f"prediction: no file found in {prediction_directory_path}", file=sys.stderr)
+        raise click.Abort()
+
+    _ensure_submit_quota(
+        project.submit_quota,
+        total_size=sum(
+            os.path.getsize(absolute_path)
+            for absolute_path in found_prediction_files.values()
+        ),
+    )
+
+    prediction_files: dict[str, Upload] = {}
+
+    with _open_upload_cache(repository, client, dry=dry, uploads=[prediction_files]) as upload_cache:
+        _upload_files(
+            group_name="prediction",
+            storage=prediction_files,
+            found_files=found_prediction_files,
+            dry=dry,
+            client=client,
+            preferred_chunk_size=_PREFERRED_CHUNK_SIZE,
+            requirements_mode=RequirementsMode.IGNORE,
+            upload_cache=upload_cache,
+        )
+
+        if dry:
+            print("dry run, not uploading files")
+            return None
+
+        print(f"export {competition.name}:project/{project.user_id}/{project.name}")
+        submission = project.submissions.create(
+            message=message,
+            main_file_path=DEFAULT_MAIN_FILE_PATH,  # TODO: not used by a prediction, but required by the backend
+            model_directory_path="",
+            type=SubmissionType.PREDICTION,
+            code_files=_to_upload_ids(prediction_files),
+            model_files={},
+            submitter_imprint=_get_submitter_imprint(),
+        )
+
+        _print_success(submission, run=_wait_for_run(submission))
+
+        return submission
+
+
+def _ensure_message_length(message: str) -> None:
+    message_length = len(message)
+    if message_length > SUBMISSION_MESSAGE_LENGTH:
+        print(f"submission: message too long: {message_length}/{SUBMISSION_MESSAGE_LENGTH}", file=sys.stderr)
+        raise click.Abort()
+
+
+def _ensure_submit_quota(
+    quota: ProjectSubmitQuota,
+    *,
+    total_size: int,
+) -> None:
+    # the server checks the same, but only once everything is uploaded
+
+    submissions_per_day = quota.submissions_per_day
+    if not submissions_per_day.bypass and submissions_per_day.current >= submissions_per_day.maximum:
+        raise DailySubmissionLimitExceededException("daily submission limit exceeded", submissions_per_day.maximum)
+
+    successful_submissions_per_crunch = quota.successful_submissions_per_crunch
+    if successful_submissions_per_crunch is not None and not successful_submissions_per_crunch.bypass and successful_submissions_per_crunch.current >= successful_submissions_per_crunch.maximum:
+        resets_at = successful_submissions_per_crunch.resets_at
+
+        raise SuccessfulSubmissionLimitExceededException(
+            "successful submission limit exceeded",
+            successful_submissions_per_crunch.maximum,
+            resets_at.isoformat() if resets_at is not None else "unknown",
+        )
+
+    maximum_size = quota.prediction_file.total_size
+    if total_size > maximum_size:
+        raise SubmissionTooBigException("submission too big", total_size, maximum_size)
+
+
+@contextmanager
+def _open_upload_cache(
+    repository: Repository,
+    client: Client,
+    *,
+    dry: bool,
+    uploads: list[dict[str, Upload]],
+) -> Generator[UploadCache, None, None]:
+    keep_cached = not dry
+    upload_cache: UploadCache = (
+        FileUploadCache.load(repository, client)
+        if keep_cached
+        else NoUploadCache()
+    )
+
+    try:
+        yield upload_cache
     finally:
         upload_cache.persist()
 
-        _cleanup(client, code_files, keep_cached)
-        _cleanup(client, model_files, keep_cached)
+        for files in uploads:
+            _cleanup(client, files, keep_cached)
 
 
 def _to_upload_ids(uploads: dict[str, Upload] | None) -> dict[str, str]:
@@ -533,6 +655,8 @@ def _cleanup(
 
 def _print_success(
     submission: Submission,
+    *,
+    run: Run | None = None,
 ):
     print("\n---")
     print(f"submission #{submission.number} successfully uploaded!")
@@ -540,14 +664,45 @@ def _print_success(
 
     project = submission.project
     competition = project.competition
+    web_url_formatter = WebUrlFormatter.from_env()
 
-    url = WebUrlFormatter.from_env().submission(
-        competition.name,
-        user_id=project.user_id,
-        project_name=project.name,
-        submission_number=submission.number,
-    )
-    print(f"find it on your dashboard: {url}")
+    if run is not None:
+        url = web_url_formatter.run(
+            competition.name,
+            user_login=project.user.login,
+            project_name=project.name,
+            run_id=run.id,
+        )
+        print(f"follow its run: {url}")
+    else:
+        url = web_url_formatter.submission(
+            competition.name,
+            user_id=project.user_id,
+            project_name=project.name,
+            submission_number=submission.number,
+        )
+        print(f"find it on your dashboard: {url}")
+
+
+def _wait_for_run(
+    submission: Submission,
+) -> Run | None:
+    # the platform creates the run of a prediction submission by itself, right after the submission
+    deadline = time.monotonic() + _RUN_WAIT_SECONDS
+
+    while True:
+        try:
+            runs = submission.project.runs.list(submission=submission)
+        except ApiException:
+            return None
+
+        if runs:
+            return max(runs, key=lambda run: run.id)
+
+        if time.monotonic() >= deadline:
+            return None
+
+        time.sleep(_RUN_WAIT_INTERVAL_SECONDS)
 
 
 def _get_submitter_imprint(fallback: str | None = None) -> str:
