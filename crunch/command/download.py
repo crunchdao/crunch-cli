@@ -3,6 +3,7 @@ import os
 
 from crunch.api import RoundIdentifierType, RoundNotFoundException, SizeVariant
 from crunch.command._common import get_cli_logger
+from crunch.constants import DEFAULT_DOWNLOAD_CONNECTIONS
 from crunch.download import NotEnoughSpaceError, download_data_files
 from crunch.repository import Repository
 
@@ -16,6 +17,7 @@ def download(
     logger: logging.Logger | None = None,
     verbose: bool = False,
     check_space: bool = True,
+    connections: int = DEFAULT_DOWNLOAD_CONNECTIONS,
 ):
     if logger is None:
         logger = get_cli_logger()
@@ -68,6 +70,7 @@ def download(
         verbose=verbose,
         delete_other_uncompressed_markers=changed_variant,
         check_space=check_space,
+        connections=connections,
     )
 
     return (

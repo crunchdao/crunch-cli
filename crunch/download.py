@@ -3,18 +3,22 @@ import os
 import re
 import shutil
 import subprocess
-import time
+import threading
 import zipfile
-from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING
+from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
+from tempfile import TemporaryDirectory, mkstemp
+from typing import TYPE_CHECKING, Callable, NoReturn, TypeVar
+from urllib.parse import parse_qsl, urlsplit
 
 import click
 
-from crunch.constants import MACOS_HIDDEN_FILES
+from crunch.constants import DEFAULT_DOWNLOAD_CONNECTIONS, MACOS_HIDDEN_FILES
 from crunch.external.humanfriendly import format_size
 
 if TYPE_CHECKING:
     import requests
+    from tqdm import tqdm
 
     from crunch.api import DataFile, DataFiles
 
@@ -26,8 +30,30 @@ __all__ = [
     "download_data_files",
 ]
 
+_T = TypeVar("_T")
+
+# Hidden, so that the files being downloaded are not mistaken for the data
+_PARTS_DIRECTORY_NAME = ".parts"
+
 # The server only gives the size of the archives
 _ESTIMATED_UNCOMPRESSED_RATIO = 2.5
+
+_CHUNK_SIZE = 1024 * 1024
+
+# A larger file is split into pieces of this size, which the free connections take in order: small enough for the connections to share the end of a file, large enough for a request to be worth it
+_PIECE_SIZE = 64 * 1024 * 1024
+
+_TIMEOUT = 30
+
+_MAX_RETRY_DELAY = 30
+
+
+class _StoppedError(Exception):
+    """Raised by a download stopped because another one failed, or because of an interruption."""
+
+
+class _IncompletePieceError(Exception):
+    """Raised when the server ends a piece early, which would otherwise leave zeros in the file."""
 
 
 class NotEnoughSpaceError(Exception):

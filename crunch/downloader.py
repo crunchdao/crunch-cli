@@ -1,11 +1,12 @@
 import logging
 import os
+import threading
 import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
 from crunch.api import DataFile
-from crunch.download import _delete_other_uncompressed_markers, _download_data_file, _to_uncompressed_marker_path
+from crunch.download import _delete_other_uncompressed_markers, _Downloader, _prepare_data_file, _to_uncompressed_marker_path
 
 if TYPE_CHECKING:
     from crunch.api import DataFiles
@@ -180,3 +181,35 @@ def _to_logger(print: Callable[[str], Any]) -> logging.Logger:
     logger.addHandler(_PrintHandler(print))
 
     return logger
+
+
+def _download_data_file(
+    data_file: DataFile,
+    path: str,
+    *,
+    force: bool,
+    logger: logging.Logger,
+    verbose: bool,
+    progress_bar: bool,
+) -> bool:
+    download = _prepare_data_file(
+        data_file,
+        path,
+        force=force,
+        logger=logger,
+        verbose=verbose,
+        uncompress_lock=threading.Lock(),
+    )
+
+    if download is None:
+        return False
+
+    _Downloader(
+        [download],
+        connections=1,
+        logger=logger,
+        verbose=verbose,
+        progress_bar=progress_bar,
+    ).run()
+
+    return True

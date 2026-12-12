@@ -11,7 +11,7 @@ from crunch.command.init import API_KEY_CLONE_TOKEN, format_directory
 from crunch.command.setup import SetupSubmissionNumberClickType, SetupSubmissionNumberType
 from crunch.command.submission import SubmissionIdentifierClickType
 from crunch.command.whitelist import GpuRequirementClickType, ProgrammingLanguageClickType
-from crunch.constants import REQUIREMENTS_TXT
+from crunch.constants import DEFAULT_DOWNLOAD_CONNECTIONS, REQUIREMENTS_TXT
 from crunch.download import NotEnoughSpaceError
 from crunch.notebook import NotebookSecretNotAccessibleError
 from crunch.repository import Repository, RepositoryError
@@ -52,6 +52,7 @@ def _remember_competition_name(competition_name: str) -> None:
     click.get_current_context().meta[_COMPETITION_NAME_META_KEY] = competition_name
 
 
+_connections_option = click.option("--connections", type=click.IntRange(min=1), default=DEFAULT_DOWNLOAD_CONNECTIONS, show_default=True, help="Number of connections to download the data with, shared by the files.")
 _token_option = click.option("--token", "clone_token", required=True, help=f"Clone token to use, or `{API_KEY_CLONE_TOKEN}` to authenticate with the CRUNCH_API_KEY secret of the notebook platform (Kaggle, Colab, ...).")
 
 
@@ -117,6 +118,7 @@ def ping():
 @cli.command(help="Initialize an empty workspace directory.")
 @_token_option
 @click.option("--no-data", is_flag=True, help="Do not download the data. (faster)")
+@_connections_option
 @click.option("--force", "-f", is_flag=True, help="Deleting the old directory (if any).")
 @click.option("--model-directory", "model_directory_path", default=constants.DEFAULT_MODEL_DIRECTORY, show_default=True, help="Directory where your model is stored.")
 @click.argument("competition-name", required=True)
@@ -125,6 +127,7 @@ def ping():
 def init(
     clone_token: str,
     no_data: bool,
+    connections: int,
     force: bool,
     competition_name: str,
     project_name: str,
@@ -149,7 +152,7 @@ def init(
         )
 
         if not no_data:
-            download(repository, force=True)
+            download(repository, force=True, connections=connections)
     except (api.CrunchNotFoundException, api.MissingPhaseDataException):
         download_no_data_available()
     except NotEnoughSpaceError as error:
@@ -163,6 +166,7 @@ def init(
 @_token_option
 @click.option("--submission", "submission_number", required=False, type=SetupSubmissionNumberClickType(), default="latest", help='Submission number to clone. ("latest" if not specified, "scratch" to disable)')
 @click.option("--no-data", is_flag=True, help="Do not download the data. (faster)")
+@_connections_option
 @click.option("--no-model", is_flag=True, help="Do not download the model (or resources/ directory) of the cloned submission. (faster)")
 @click.option("--force", "-f", is_flag=True, help="Deleting the old directory (if any).")
 @click.option("--model-directory", "model_directory_path", default=constants.DEFAULT_MODEL_DIRECTORY, show_default=True, help="Directory where your model is stored.")
@@ -174,6 +178,7 @@ def setup(
     clone_token: str,
     submission_number: SetupSubmissionNumberType,
     no_data: bool,
+    connections: int,
     no_model: bool,
     force: bool,
     competition_name: str,
@@ -207,7 +212,7 @@ def setup(
         )
 
         if not no_data:
-            download(repository, force=True)
+            download(repository, force=True, connections=connections)
     except (api.CrunchNotFoundException, api.MissingPhaseDataException):
         download_no_data_available()
     except NotEnoughSpaceError as error:
@@ -226,6 +231,7 @@ def setup(
 @cli.command(help="Setup a notebook workspace.")
 @click.option("--submission", "submission_number", required=False, type=SetupSubmissionNumberClickType(), default="latest", help='Submission number to clone. ("latest" if not specified, "scratch" to disable)')
 @click.option("--no-data", is_flag=True, help="Do not download the data. (faster)")
+@_connections_option
 @click.option("--no-model", is_flag=True, help="Do not download the model (or resources/ directory) of the cloned submission. (faster)")
 @click.option("--model-directory", "model_directory_path", default=constants.DEFAULT_MODEL_DIRECTORY, show_default=True, help="Directory where your model is stored.")
 @click.option("--size", "data_size_variant_raw", type=click.Choice(DATA_SIZE_VARIANTS), default=DATA_SIZE_VARIANTS[0], help="Use another data variant.")
@@ -235,6 +241,7 @@ def setup(
 def setup_notebook(
     submission_number: SetupSubmissionNumberType,
     no_data: bool,
+    connections: int,
     no_model: bool,
     model_directory_path: str,
     data_size_variant_raw: str,
@@ -265,7 +272,7 @@ def setup_notebook(
         )
 
         if not no_data:
-            download(repository, force=True)
+            download(repository, force=True, connections=connections)
     except (api.CrunchNotFoundException, api.MissingPhaseDataException):
         download_no_data_available()
     except NotEnoughSpaceError as error:
@@ -354,12 +361,14 @@ def push(
 @click.option("--force", is_flag=True, help="Force the download of the data.")
 @click.option("--size-variant", "size_variant_raw", type=click.Choice(DATA_SIZE_VARIANTS), required=False, help="Use alternative version of the data.")
 @click.option("--skip-space-check", is_flag=True, help="Download the data even if there does not seem to be enough space.")
+@_connections_option
 @click.option("--verbose", is_flag=True, help="Show the details of each file, like where it is downloaded from.")
 def download(
     round_number: "RoundIdentifierType",
     force: bool,
     size_variant_raw: str | None,
     skip_space_check: bool,
+    connections: int,
     verbose: bool,
 ):
     from crunch.command.download import download, download_no_data_available, download_not_enough_space
@@ -380,6 +389,7 @@ def download(
             size_variant,
             verbose=verbose,
             check_space=not skip_space_check,
+            connections=connections,
         )
     except (api.CrunchNotFoundException, api.MissingPhaseDataException):
         download_no_data_available()
