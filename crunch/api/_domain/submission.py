@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, overload
 
 from crunch.api._base import ApiCollection, ApiEnum, ApiModel, Parent
 from crunch.api._domain.model import Model
@@ -22,8 +22,8 @@ class Submission(ApiModel):
     number: int
     type: SubmissionType
     message: str
-    main_file_path: str
-    model_directory_path: str
+    main_file_path: str | None  # None for a prediction, which has no code
+    model_directory_path: str | None  # None for a prediction, which has no code
     total_size: int
     created_at: datetime
     model: Model | None = None
@@ -96,15 +96,38 @@ class SubmissionCollection(ApiCollection[Submission]):
             },
         ))
 
+    @overload
     def create(
         self,
         *,
         message: str,
         main_file_path: str,
         model_directory_path: str,
-        type: SubmissionType,
+        type: Literal[SubmissionType.CODE, SubmissionType.NOTEBOOK],
         code_files: dict[str, str],
         model_files: dict[str, str],
+        submitter_imprint: str,
+    ) -> Submission: ...
+
+    @overload
+    def create(
+        self,
+        *,
+        message: str,
+        type: Literal[SubmissionType.PREDICTION],
+        code_files: dict[str, str],
+        submitter_imprint: str,
+    ) -> Submission: ...
+
+    def create(
+        self,
+        *,
+        message: str,
+        main_file_path: str | None = None,
+        model_directory_path: str | None = None,
+        type: SubmissionType,
+        code_files: dict[str, str],
+        model_files: dict[str, str] | None = None,
         submitter_imprint: str,
     ) -> Submission:
         return self.from_dict(self.client.api.post_json(
