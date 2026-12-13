@@ -138,8 +138,9 @@ class EndpointClient(requests.Session):
         segments: Sequence[str | int],
         *,
         json: Any = None,
+        timeout: Timeout | None = None,
     ) -> Any:
-        return self._result(self.post(_format_path(segments), json=json), json=True)
+        return self._result(self.post(_format_path(segments), json=json, timeout=timeout or self.timeout), json=True)
 
     def put_json(
         self,
