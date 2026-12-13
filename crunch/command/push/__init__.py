@@ -13,7 +13,7 @@ import click
 from crunch import store
 from crunch.api import ApiException, Client, DailySubmissionLimitExceededException, ForbiddenLibraryException, PredictionSubmissionNotAllowedException, ProjectSubmitQuota, Run, Submission, SubmissionTooBigException, SubmissionType, SuccessfulSubmissionLimitExceededException, Upload, UploadStatus, WebUrlFormatter
 from crunch.command._common import get_cli_logger
-from crunch.constants import COLAB_DETECTION_ENV_VAR, COLAB_IGNORED_CODE_FILES, DEFAULT_MAIN_FILE_PATH, IGNORED_CODE_FILES, IGNORED_MODEL_FILES, REQUIREMENTS_TXT, SUBMISSION_MESSAGE_LENGTH
+from crunch.constants import COLAB_DETECTION_ENV_VAR, COLAB_IGNORED_CODE_FILES, IGNORED_CODE_FILES, IGNORED_MODEL_FILES, REQUIREMENTS_TXT, SUBMISSION_MESSAGE_LENGTH
 from crunch.external.humanfriendly import format_size, format_timespan
 from crunch.repository import Repository
 from crunch.utils import to_unix_path
@@ -556,11 +556,8 @@ def push_prediction(
         print(f"export {competition.name}:project/{project.user_id}/{project.name}")
         submission = project.submissions.create(
             message=message,
-            main_file_path=DEFAULT_MAIN_FILE_PATH,  # TODO: not used by a prediction, but required by the backend
-            model_directory_path="",
             type=SubmissionType.PREDICTION,
             code_files=_to_upload_ids(prediction_files),
-            model_files={},
             submitter_imprint=_get_submitter_imprint(),
         )
 

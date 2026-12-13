@@ -215,7 +215,9 @@ def test_a_prediction_push_creates_a_prediction_submission(tmp_path: pathlib.Pat
     arguments = project.submissions.create.call_args.kwargs
     assert arguments["type"] == SubmissionType.PREDICTION
     assert arguments["code_files"] == {"prediction_embedding.parquet": "upload-prediction_embedding.parquet", "images/a.tar": "upload-images/a.tar"}
-    assert arguments["model_files"] == {}
+    assert "model_files" not in arguments
+    assert "main_file_path" not in arguments
+    assert "model_directory_path" not in arguments
     assert arguments["message"] == "first try"
 
 
