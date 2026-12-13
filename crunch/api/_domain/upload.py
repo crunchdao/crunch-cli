@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Callable
 
 from crunch.api._base import ApiCollection, ApiEnum, ApiModel, Parent
 from crunch.api._serialization import JsonDataClassMixin
+from crunch.constants import UPLOAD_HTTP_TIMEOUT
 from crunch.utils import split_into_chunks
 
 if TYPE_CHECKING:
@@ -102,7 +103,7 @@ class UploadChunk(ApiModel):
                     request.url,
                     headers=request.headers,
                     data=LimitedSizeIO(fd, self.size, callback=byte_callback),
-                    timeout=self.upload.client.api.timeout,
+                    timeout=UPLOAD_HTTP_TIMEOUT,
                 )
 
                 response.raise_for_status()
@@ -161,8 +162,15 @@ class Upload(ApiModel):
     def complete(self) -> "Upload":
         return self._update_from(self.client.uploads.from_dict(self.client.api.post_json([
             "v1", "uploads", self.id, "complete"],
-            json={}
+            json={},
+            timeout=UPLOAD_HTTP_TIMEOUT,
         )))
+
+    def has_succeeded(self) -> bool:
+        try:
+            return self.reload().status == UploadStatus.SUCCEEDED
+        except Exception:
+            return False
 
     def abort(self) -> "Upload":
         return self._update_from(self.client.uploads.from_dict(self.client.api.post_json([
@@ -285,7 +293,14 @@ class UploadCollection(ApiCollection[Upload]):
                     logger=logger,
                 )
 
-            upload.complete()
+            try:
+                upload.complete()
+            except Exception as error:
+                # the server may have completed the upload while the client got no answer, or an error from a proxy
+                if not upload.has_succeeded():
+                    raise
+
+                logger.warning(f"completing `{name}` failed ({error.__class__.__name__}), but the server completed it")
         except (Exception, KeyboardInterrupt) as error:
             try:
                 upload.abort()
