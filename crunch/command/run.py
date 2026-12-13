@@ -80,13 +80,15 @@ def run_create(
             train_frequency = 0
             print(f"run: train frequency has been set to {train_frequency} as a default, change it using `--train-frequency <n>`")
 
+    has_no_model = submission.model is None
+
     if hide_force_first_train:
         if force_first_train is not None:
             print(f"run: force first train is not usable in this competition")
             raise click.Abort()
-    else:
-        has_no_model = submission.model is None
 
+        force_first_train = has_no_model
+    else:
         if force_first_train is None:
             force_first_train = has_no_model
             print(f"run: force first train has been set to {force_first_train} as a default, change it using `--force-first-train`")
