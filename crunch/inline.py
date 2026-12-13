@@ -321,7 +321,7 @@ class _Inline:
                 include_installed_packages_version=include_installed_packages_version,
                 no_afterword=True,
                 dry=False,
-                fallback_submitter_imprint=f"human/notebook/{self._notebook_environment.name}",
+                fallback_submitter_imprint=self._submitter_imprint,
                 freeze_opt_out_hint="`include_installed_packages_version=False`",
                 load_submission_module=lambda: self._submission_module,
             )
@@ -361,9 +361,38 @@ class _Inline:
             <img alt="Run in the Cloud" src="https://raw.githubusercontent.com/crunchdao/competitions/refs/heads/master/documentation/animations/{gif_file_name}" height="600px" />
         """)))
 
+    def push_prediction(
+        self,
+        message: str | None = None,
+        prediction_directory_path: str | None = None,
+    ):
+        from crunch.command.push import push_prediction
+
+        if message is None:
+            message = input("Message: ")
+
+        try:
+            push_prediction(
+                repository=self._repository,
+                message=message,
+                prediction_directory_path=prediction_directory_path or self._repository.prediction_directory_path,
+                dry=False,
+                fallback_submitter_imprint=self._submitter_imprint,
+                load_submission_module=lambda: self._submission_module,
+            )
+        except ApiException as error:
+            print("\n---")
+            error.print_helper()
+        except click.Abort:
+            print("aborted", file=sys.stderr)
+
     @property
     def _does_create_run(self) -> bool:
         return self._competition.mode == CompetitionMode.OFFLINE
+
+    @property
+    def _submitter_imprint(self) -> str:
+        return f"human/notebook/{self._notebook_environment.name}"
 
     @property
     def is_inside_runner(self):

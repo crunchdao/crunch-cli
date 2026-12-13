@@ -529,6 +529,8 @@ def push_prediction(
     message: str,
     prediction_directory_path: str,
     dry: bool,
+    fallback_submitter_imprint: str | None = None,
+    load_submission_module: Callable[[], "SubmissionModule | None"] | None = None,
 ) -> Submission | None:
     _ensure_message_length(message)
 
@@ -552,7 +554,7 @@ def push_prediction(
     )
 
     _check_submission_files(
-        partial(_load_submission_module, competition.name),
+        load_submission_module or partial(_load_submission_module, competition.name),
         SubmissionType.PREDICTION,
         submission_files=found_prediction_files,
         model_files={},
@@ -581,7 +583,7 @@ def push_prediction(
             message=message,
             type=SubmissionType.PREDICTION,
             code_files=_to_upload_ids(prediction_files),
-            submitter_imprint=_get_submitter_imprint(),
+            submitter_imprint=_get_submitter_imprint(fallback_submitter_imprint),
         )
 
         _print_success(submission, run=_wait_for_run(submission))

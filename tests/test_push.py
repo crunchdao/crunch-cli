@@ -170,6 +170,7 @@ def _push_prediction(
     run_wait_seconds: float = 3,
     submission_module: mock.MagicMock | None = None,
     client: mock.MagicMock | None = None,
+    **push_arguments: Any,
 ) -> mock.MagicMock:
     prediction = tmp_path / "prediction"
     prediction.mkdir()
@@ -208,6 +209,7 @@ def _push_prediction(
             message="first try",
             prediction_directory_path=str(prediction),
             dry=dry,
+            **push_arguments,
         )
 
     return project
@@ -283,6 +285,23 @@ def test_the_submission_check_receives_the_prediction_files(tmp_path: pathlib.Pa
     assert arguments["submission_type"] == SubmissionType.PREDICTION
     assert sorted(file.path for file in arguments["submission_files"]) == ["images/a.tar", "prediction_embedding.parquet"]
     assert arguments["model_files"] == []
+
+
+def test_a_prediction_push_uses_the_given_submission_module(tmp_path: pathlib.Path):
+    default_submission_module = mock.MagicMock()
+    given_submission_module = mock.MagicMock()
+
+    _push_prediction(tmp_path, submission_module=default_submission_module, load_submission_module=lambda: given_submission_module)
+
+    given_submission_module.check.assert_called_once()
+    default_submission_module.check.assert_not_called()
+
+
+def test_a_prediction_push_falls_back_to_the_given_submitter_imprint(tmp_path: pathlib.Path):
+    with mock.patch.dict("sys.modules", {"detect_agent": None}), mock.patch("crunch.command.push.sys.stdin", None):
+        project = _push_prediction(tmp_path, fallback_submitter_imprint="human/notebook/colab")
+
+    assert project.submissions.create.call_args.kwargs["submitter_imprint"] == "human/notebook/colab"
 
 
 def test_a_refused_submission_check_stops_before_uploading(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]):
