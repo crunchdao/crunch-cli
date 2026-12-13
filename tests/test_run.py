@@ -7,8 +7,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 from crunch import store
-from crunch.api import RunStatus
-from crunch.command.run import RunWaitExitCode, RunWaitUntil, _format_run_duration, run_wait
+import click
+
+from crunch.api import RunStatus, RuntimeOptionStatus
+from crunch.command.run import RunWaitExitCode, RunWaitUntil, _format_run_duration, run_create, run_wait
 
 
 def _run(*, status: RunStatus, started_at: datetime | None = None, duration: timedelta | None = None):
@@ -172,3 +174,63 @@ class RunWaitTest(unittest.TestCase):
         self.assertEqual(RunWaitExitCode.TIMED_OUT, exit_code)
         self.assertIn("wait: completed", output)
         self.assertIn("wait: timeout exceeded", output)
+
+
+class RunCreateTest(unittest.TestCase):
+
+    def _create(self, *, has_model: bool, hide_force_first_train: bool, force_first_train: bool | None = None):
+        runtime_option = SimpleNamespace(
+            definition=SimpleNamespace(name="default"),
+            status=RuntimeOptionStatus.AVAILABLE,
+            quota=timedelta(hours=1),
+        )
+        submission = SimpleNamespace(
+            number=1,
+            model=object() if has_model else None,
+            runtime_options=SimpleNamespace(iter=lambda: iter([runtime_option])),
+        )
+        project = SimpleNamespace(
+            competition=SimpleNamespace(hide_train_frequency=True, hide_force_first_train=hide_force_first_train),
+            runs=mock.Mock(),
+        )
+
+        with (
+            mock.patch("crunch.command.run.get_project", return_value=project),
+            mock.patch("crunch.command.run.get_submission", return_value=submission),
+            mock.patch.object(store, "show_tips", False),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            run_create(
+                mock.Mock(),
+                submission_identifier=1,
+                train_frequency=None,
+                force_first_train=force_first_train,
+                runtime_definition_name="default",
+            )
+
+        return project.runs.create.call_args.kwargs
+
+    def test_hidden_without_model_forces_the_first_train(self):
+        arguments = self._create(has_model=False, hide_force_first_train=True)
+
+        self.assertIs(arguments["force_first_train"], True)
+        self.assertEqual(arguments["train_frequency"], 0)
+
+    def test_hidden_with_model_does_not_force_the_first_train(self):
+        arguments = self._create(has_model=True, hide_force_first_train=True)
+
+        self.assertIs(arguments["force_first_train"], False)
+
+    def test_hidden_refuses_a_value(self):
+        with self.assertRaises(click.Abort):
+            self._create(has_model=False, hide_force_first_train=True, force_first_train=True)
+
+    def test_shown_without_model_defaults_to_the_first_train(self):
+        arguments = self._create(has_model=False, hide_force_first_train=False)
+
+        self.assertIs(arguments["force_first_train"], True)
+
+    def test_shown_with_model_keeps_the_value(self):
+        arguments = self._create(has_model=True, hide_force_first_train=False, force_first_train=True)
+
+        self.assertIs(arguments["force_first_train"], True)
