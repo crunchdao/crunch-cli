@@ -8,8 +8,9 @@ import pytest
 from crunch_convert import RequirementLanguage
 
 from crunch.api import DailySubmissionLimitExceededException, PredictionSubmissionNotAllowedException, ProjectSubmitQuota, ProjectSubmitQuotaCountLimit, ProjectSubmitQuotaFileLimit, SubmissionTooBigException, SubmissionType, SuccessfulSubmissionLimitExceededException, WebUrlFormatter
-from crunch.command.push import RequirementsMode, _upload_files, list_code_files, list_model_files, list_prediction_files, push_prediction  # pyright: ignore[reportPrivateUsage]
+from crunch.command.push import RequirementsMode, _check_submission_files, _upload_files, list_code_files, list_model_files, list_prediction_files, push, push_prediction  # pyright: ignore[reportPrivateUsage]
 from crunch.command.push._cache import NoUploadCache
+from crunch.unstructured import CodeLoadError, File, ParticipantVisibleError
 from crunch.utils import to_unix_path
 
 
@@ -167,6 +168,8 @@ def _push_prediction(
     dry: bool = False,
     runs_per_check: list[list[Any]] | None = None,
     run_wait_seconds: float = 3,
+    submission_module: mock.MagicMock | None = None,
+    client: mock.MagicMock | None = None,
 ) -> mock.MagicMock:
     prediction = tmp_path / "prediction"
     prediction.mkdir()
@@ -175,7 +178,7 @@ def _push_prediction(
     def send_from_io(*, name: str, **arguments: Any) -> mock.MagicMock:
         return mock.MagicMock(id=f"upload-{name}")
 
-    client = mock.MagicMock()
+    client = client or mock.MagicMock()
     client.uploads.send_from_io.side_effect = send_from_io
 
     project = mock.MagicMock()
@@ -198,6 +201,7 @@ def _push_prediction(
         mock.patch("crunch.command.push.WebUrlFormatter.from_env", return_value=WebUrlFormatter("https://hub.example/")),
         mock.patch("crunch.command.push.time.sleep"),
         mock.patch("crunch.command.push._RUN_WAIT_SECONDS", run_wait_seconds),
+        mock.patch("crunch.command.push._load_submission_module", return_value=submission_module),
     ):
         push_prediction(
             repository=repository,
@@ -268,3 +272,84 @@ def test_a_prediction_push_without_a_run_shows_the_submission(tmp_path: pathlib.
     _push_prediction(tmp_path, runs_per_check=[[]], run_wait_seconds=0)
 
     assert "find it on your dashboard: https://hub.example/competitions/broad-liver-1/projects/42/liver/submissions/7" in capsys.readouterr().out
+
+
+def test_the_submission_check_receives_the_prediction_files(tmp_path: pathlib.Path):
+    submission_module = mock.MagicMock()
+
+    _push_prediction(tmp_path, submission_module=submission_module)
+
+    arguments = submission_module.check.call_args.kwargs
+    assert arguments["submission_type"] == SubmissionType.PREDICTION
+    assert sorted(file.path for file in arguments["submission_files"]) == ["images/a.tar", "prediction_embedding.parquet"]
+    assert arguments["model_files"] == []
+
+
+def test_a_refused_submission_check_stops_before_uploading(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]):
+    submission_module = mock.MagicMock()
+    submission_module.check.side_effect = ParticipantVisibleError("missing `Method description.md`")
+    client = mock.MagicMock()
+
+    with pytest.raises(click.Abort):
+        _push_prediction(tmp_path, submission_module=submission_module, client=client)
+
+    client.uploads.send_from_io.assert_not_called()
+    assert "submission: missing `Method description.md`" in capsys.readouterr().err
+
+
+def test_a_broken_submission_check_lets_the_server_decide(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]):
+    submission_module = mock.MagicMock()
+    submission_module.check.side_effect = ImportError("No module named 'crunch.custom'")
+
+    project = _push_prediction(tmp_path, submission_module=submission_module)
+
+    project.submissions.create.assert_called_once()
+    assert "submission check: could not run, the server will check the files" in capsys.readouterr().err
+
+
+def test_a_submission_check_that_cannot_load_lets_the_server_decide(capsys: pytest.CaptureFixture[str]):
+    def load_submission_module() -> None:
+        raise CodeLoadError("could not load submission.py")
+
+    _check_submission_files(load_submission_module, SubmissionType.CODE, submission_files={}, model_files={})
+
+    assert "submission check: could not be loaded, the server will check the files" in capsys.readouterr().err
+
+
+def test_a_code_push_checks_its_code_and_model_files_before_uploading(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]):
+    _write(tmp_path, "main.py", "requirements.txt", "resources/model.pt")
+
+    submission_module = mock.MagicMock()
+    submission_module.check.side_effect = ParticipantVisibleError("missing `Method description.md`")
+
+    client = mock.MagicMock()
+    repository = mock.MagicMock(root_directory_path=str(tmp_path))
+    repository.create_client.return_value = (client, mock.MagicMock())
+
+    with pytest.raises(click.Abort):
+        push(
+            repository=repository,
+            message="first try",
+            main_file_path="main.py",
+            model_directory_relative_path="resources",
+            include_installed_packages_version=False,
+            no_afterword=True,
+            dry=False,
+            load_submission_module=lambda: submission_module,
+        )
+
+    arguments = submission_module.check.call_args.kwargs
+    assert arguments["submission_type"] == SubmissionType.CODE
+    assert sorted(file.path for file in arguments["submission_files"]) == ["main.py", "requirements.txt"]
+    assert [file.path for file in arguments["model_files"]] == ["model.pt"]
+
+    client.uploads.send_from_io.assert_not_called()
+    assert "submission: missing `Method description.md`" in capsys.readouterr().err
+
+
+def test_the_submission_check_reads_local_text_files_as_utf8(tmp_path: pathlib.Path):
+    (tmp_path / "Method description.md").write_bytes("It\u2019s a \u201cmodel\u201d".encode("utf-8"))
+
+    file = File.from_local(str(tmp_path / "Method description.md"), "Method description.md")
+
+    assert file.text == "It\u2019s a \u201cmodel\u201d"

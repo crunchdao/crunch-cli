@@ -17,7 +17,7 @@ from crunch.notebook import IPyNbNotAvailableError, NotebookEnvironment, Noteboo
 from crunch.repository import Repository
 from crunch.runner import is_inside
 from crunch.runner.types import KwargsLike
-from crunch.unstructured import RunnerModule, deduce_code_loader
+from crunch.unstructured import RunnerModule, SubmissionModule, deduce_code_loader
 from crunch.utils import is_running_inside_notebook
 
 if TYPE_CHECKING:
@@ -323,6 +323,7 @@ class _Inline:
                 dry=False,
                 fallback_submitter_imprint=f"human/notebook/{self._notebook_environment.name}",
                 freeze_opt_out_hint="`include_installed_packages_version=False`",
+                load_submission_module=lambda: self._submission_module,
             )
         except ApiException as error:
             print("\n---")
@@ -376,6 +377,15 @@ class _Inline:
         )
 
         return RunnerModule.load(loader)
+
+    @cached_property
+    def _submission_module(self):
+        loader = deduce_code_loader(
+            competition_name=self._competition.name,
+            file_name="submission",
+        )
+
+        return SubmissionModule.load(loader)
 
     def __getattr__(self, key: str):
         import crunch

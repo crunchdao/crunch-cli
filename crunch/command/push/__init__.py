@@ -5,8 +5,9 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from enum import Enum, auto
+from functools import partial
 from io import BytesIO
-from typing import BinaryIO, Callable, Generator, Literal, overload
+from typing import TYPE_CHECKING, BinaryIO, Callable, Generator, Literal, overload
 
 import click
 
@@ -19,6 +20,9 @@ from crunch.repository import Repository
 from crunch.utils import to_unix_path
 
 from ._cache import FileUploadCache, NoUploadCache, UploadCache, to_modification_time
+
+if TYPE_CHECKING:
+    from crunch.unstructured import SubmissionModule
 
 
 DEFAULT_FREEZE_OPT_OUT_HINT = "--no-pip-freeze"
@@ -411,6 +415,7 @@ def push(
     freeze_opt_out_hint: str = DEFAULT_FREEZE_OPT_OUT_HINT,
     excluded_patterns: list[str] | None = None,
     excluded_patterns_directory_path: str | None = None,
+    load_submission_module: Callable[[], "SubmissionModule | None"] | None = None,
 ) -> None:
     ...
 
@@ -429,6 +434,7 @@ def push(
     freeze_opt_out_hint: str = DEFAULT_FREEZE_OPT_OUT_HINT,
     excluded_patterns: list[str] | None = None,
     excluded_patterns_directory_path: str | None = None,
+    load_submission_module: Callable[[], "SubmissionModule | None"] | None = None,
 ) -> Submission:
     ...
 
@@ -446,6 +452,7 @@ def push(
     freeze_opt_out_hint: str = DEFAULT_FREEZE_OPT_OUT_HINT,
     excluded_patterns: list[str] | None = None,
     excluded_patterns_directory_path: str | None = None,
+    load_submission_module: Callable[[], "SubmissionModule | None"] | None = None,
 ) -> Submission | None:
     _ensure_message_length(message)
 
@@ -456,8 +463,17 @@ def push(
         print(f"warning: no {REQUIREMENTS_TXT} found, the cloud environment pre-installed packages might change, include one to ensure consistent dependencies")
         raise click.Abort()
 
+    found_model_files = list_model_files(submission_directory_path, model_directory_relative_path)
+
     client, project = repository.create_client()
     competition = project.competition
+
+    _check_submission_files(
+        load_submission_module or partial(_load_submission_module, competition.name),
+        SubmissionType.CODE,
+        submission_files=found_code_files,
+        model_files=found_model_files,
+    )
 
     code_files: dict[str, Upload] = {}
     model_files: dict[str, Upload] = {}
@@ -478,7 +494,7 @@ def push(
         _upload_files(
             group_name="model",
             storage=model_files,
-            found_files=list_model_files(submission_directory_path, model_directory_relative_path),
+            found_files=found_model_files,
             dry=dry,
             client=client,
             preferred_chunk_size=_PREFERRED_CHUNK_SIZE,
@@ -535,6 +551,13 @@ def push_prediction(
         ),
     )
 
+    _check_submission_files(
+        partial(_load_submission_module, competition.name),
+        SubmissionType.PREDICTION,
+        submission_files=found_prediction_files,
+        model_files={},
+    )
+
     prediction_files: dict[str, Upload] = {}
 
     with _open_upload_cache(repository, client, dry=dry, uploads=[prediction_files]) as upload_cache:
@@ -564,6 +587,54 @@ def push_prediction(
         _print_success(submission, run=_wait_for_run(submission))
 
         return submission
+
+
+def _load_submission_module(competition_name: str) -> "SubmissionModule | None":
+    from crunch.unstructured import SubmissionModule, deduce_code_loader
+
+    loader = deduce_code_loader(
+        competition_name=competition_name,
+        file_name="submission",
+    )
+
+    return SubmissionModule.load(loader)
+
+
+def _check_submission_files(
+    load_submission_module: Callable[[], "SubmissionModule | None"],
+    submission_type: SubmissionType,
+    *,
+    submission_files: dict[str, str],
+    model_files: dict[str, str],
+) -> None:
+    from crunch.unstructured import File, ParticipantVisibleError
+
+    try:
+        module = load_submission_module()
+    except Exception as error:
+        print(f"submission check: could not be loaded, the server will check the files: {error}", file=sys.stderr)
+        return
+
+    if module is None:
+        return
+
+    try:
+        module.check(
+            submission_type=submission_type,
+            submission_files=[
+                File.from_local(absolute_path, name)
+                for name, absolute_path in submission_files.items()
+            ],
+            model_files=[
+                File.from_local(absolute_path, name)
+                for name, absolute_path in model_files.items()
+            ],
+        )
+    except ParticipantVisibleError as error:
+        print(f"submission: {error}", file=sys.stderr)
+        raise click.Abort()
+    except Exception as error:
+        print(f"submission check: could not run, the server will check the files: {error}", file=sys.stderr)
 
 
 def _ensure_message_length(message: str) -> None:

@@ -30,7 +30,7 @@ class File(JsonDataClassMixin):
 
             return requests.get(self.uri).text
 
-        with open(self.uri) as fd:
+        with open(self.uri, encoding="utf-8") as fd:
             return fd.read()
 
     @classmethod
