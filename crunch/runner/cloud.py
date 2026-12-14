@@ -24,7 +24,7 @@ from crunch_convert.requirements_txt import parse_from_file
 from retry import retry
 
 import crunch.store as store
-from crunch.api import Client, Competition, InvalidRunTokenException, Language, LibraryInstallation, ModelTooBigException, PhaseType, PredictionTooBigException, RunnerRun, Upload
+from crunch.api import Client, Competition, InvalidRunTokenException, Language, LibraryInstallation, ModelTooBigException, PhaseType, PredictionAlreadySubmittedException, PredictionTooBigException, RunnerRun, Upload
 from crunch.download import download_data_files, download_file, download_files
 from crunch.runner.installation import InstallationBatch, plan_installation
 from crunch.runner.runner import Runner
@@ -496,6 +496,10 @@ class CloudRunner(Runner):
                     break
                 except (ModelTooBigException, PredictionTooBigException) as exception:
                     self.logger.error(f"failed to submit result: {exception}: {exception.size}/{exception.maximum_size} bytes")
+                    sys.exit(1)
+                except PredictionAlreadySubmittedException as exception:
+                    # retrying cannot help: the run already has a prediction, which should never happen
+                    self.logger.error(f"failed to submit result: {exception}: situation abnormal: reach an administrator")
                     sys.exit(1)
                 except Exception as exception:
                     self.logger.error(f"failed to submit result: {exception}")
