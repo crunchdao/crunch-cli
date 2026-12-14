@@ -431,6 +431,24 @@ class PendingRuntimeAccessRequestException(ApiException):
         print(f"A request for the runtime `{self.runtime_definition_name}` is already pending review.")
 
 
+class PredictionAlreadySubmittedException(ApiException):
+
+    def __init__(
+        self,
+        message: str,
+        run_id: int,
+    ):
+        super().__init__(message)
+
+        self.run_id = run_id
+
+    def print_helper(
+        self,
+        **kwargs: Any,
+    ) -> None:
+        print(f"The run #{self.run_id} already has a prediction.")
+
+
 class PredictionSubmissionNotAllowedException(ApiException):
 
     def print_helper(

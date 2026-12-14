@@ -172,10 +172,11 @@ class EndpointClient(requests.Session):
         segments: Sequence[str | int],
         *,
         json: Any = None,
+        timeout: Timeout | None = None,
     ) -> None:
         """For the endpoints that answer without a body."""
 
-        self._result(self.request(method, _format_path(segments), json=json))
+        self._result(self.request(method, _format_path(segments), json=json, timeout=timeout or self.timeout))
 
     def paginate_json(
         self,

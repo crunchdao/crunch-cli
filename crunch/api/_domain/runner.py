@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from crunch.api._domain.data_release import DataRelease
 from crunch.api._serialization import JsonDataClassMixin
+from crunch.constants import RUNNER_RESULT_HTTP_TIMEOUT
 
 if TYPE_CHECKING:
     from crunch.api._client import Client
@@ -126,4 +127,5 @@ class RunnerRun:
                 "predictionFiles": prediction_files,
                 "modelFiles": model_files,
             },
+            timeout=RUNNER_RESULT_HTTP_TIMEOUT,
         )
