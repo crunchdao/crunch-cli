@@ -63,21 +63,24 @@ def setup(
         return repository
 
     try:
-        urls = project.clone(
-            submission_number=(
-                None
-                if submission_number == "latest"
-                else submission_number
-            ),
-            include_model=not no_model,
-        )
-
-        submission_name = "the latest submission" if submission_number == "latest" else f"submission #{submission_number}"
-        print(f"setup: restoring {len(urls)} file(s) from {submission_name}")
-
-        download_files(urls, logger=get_cli_logger())
-
+        submission = project.submissions.get("@last" if submission_number == "latest" else submission_number)
     except api.NeverSubmittedException:
         print(f"setup: you appear to have never submitted code before")
+        return repository
+
+    is_prediction = submission.type == api.SubmissionType.PREDICTION
+    if is_prediction and submission_number == "latest":
+        print(f"setup: the latest submission only contains predictions, it will not be downloaded (use `--submission {submission.number}` to restore it)")
+        return repository
+
+    urls = project.clone(
+        submission_number=submission.number,
+        include_model=not no_model,
+    )
+
+    submission_name = "the latest submission" if submission_number == "latest" else f"submission #{submission_number}"
+    print(f"setup: restoring {len(urls)} file(s) from {submission_name}")
+
+    download_files(urls, logger=get_cli_logger())
 
     return repository
