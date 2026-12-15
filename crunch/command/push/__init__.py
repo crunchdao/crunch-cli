@@ -1,4 +1,5 @@
 import os
+import posixpath
 import re
 import sys
 import time
@@ -20,6 +21,7 @@ from crunch.repository import Repository
 from crunch.utils import to_unix_path
 
 from ._cache import FileUploadCache, NoUploadCache, UploadCache, to_modification_time
+from ._gitignore import GitIgnore
 
 if TYPE_CHECKING:
     from crunch.unstructured import SubmissionModule
@@ -44,59 +46,26 @@ class RequirementsMode(Enum):
     FREEZE = auto()
 
 
-def _build_rules(
-    patterns: list[str],
-    base_path: str,
-) -> Callable[[str], bool]:
-    from crunch.external import gitignorefile
-
-    rules: list[gitignorefile._IgnoreRule] = []  # type: ignore
-    for line in patterns:
-        line = line.rstrip("\r\n")
-        rule = gitignorefile._rule_from_pattern(line)  # type: ignore
-        if rule:
-            rules.append(rule)
-
-    return gitignorefile._IgnoreRules(  # type: ignore
-        rules=rules,
-        base_path=base_path,
-    ).match
-
-
-def _build_gitignore(
-    directory_path: str,
-    ignored_paths: list[str],
-    use_parent_gitignore: bool,
-) -> Callable[[str], tuple[bool, bool]]:
-    from crunch.external import gitignorefile
-
-    ignored_files = _build_rules(ignored_paths, directory_path)
-
-    parts_depth = 2 if use_parent_gitignore else 1
-    parts = tuple(gitignorefile._path_split(directory_path))[:-parts_depth]  # type: ignore
-
-    git_ignores = gitignorefile.Cache()
-    git_ignores._Cache__gitignores[parts] = []  # type: ignore
-
-    return lambda name: (
-        ignored_files(name),
-        git_ignores(name)
-    )
-
-
 def _list_files(
     directory_path: str,
     ignored_paths: list[str],
     *,
-    use_parent_gitignore: bool = False,
+    root_directory_path: str | None = None,
 ) -> dict[str, str]:
+    """The `.gitignore` files are read from the root directory, which is the listed one by default."""
+
+    if root_directory_path is None:
+        root_directory_path = directory_path
+
     directory_path = to_unix_path(directory_path)
     directory_path_prefix = (
         len(directory_path)
         + int(not directory_path.endswith("/"))  # add 1 if value not ends with a slash
     )
 
-    is_ignored = _build_gitignore(directory_path, ignored_paths, use_parent_gitignore)
+    always_ignored = GitIgnore.from_lines(ignored_paths)
+    git_ignore = GitIgnore.from_files(root_directory_path)
+    git_ignore_prefix = _to_relative_path(directory_path, root_directory_path)
     found_files: dict[str, str] = {}
 
     for root, _, files in os.walk(directory_path, topdown=False):
@@ -108,15 +77,23 @@ def _list_files(
             root = ""
 
         for file in files:
-            relative_path = to_unix_path(os.path.join(root, file))
-            absolute_path = to_unix_path(os.path.join(directory_path, relative_path))
+            relative_path = posixpath.join(root, file)
+            absolute_path = posixpath.join(directory_path, relative_path)
 
-            if any(is_ignored(absolute_path)):
+            if always_ignored.is_ignored(relative_path):
+                continue
+
+            if git_ignore.is_ignored(posixpath.join(git_ignore_prefix, relative_path)):
                 continue
 
             found_files[relative_path] = absolute_path
 
     return found_files
+
+
+def _to_relative_path(path: str, root_directory_path: str) -> str:
+    relative_path = os.path.relpath(path, root_directory_path)
+    return "" if relative_path == "." else to_unix_path(relative_path)
 
 
 def list_code_files(
@@ -138,15 +115,15 @@ def list_code_files(
 
     if excluded_patterns:
         # read as a `.gitignore` in the directory the command was run from: only the files below it can match
-        is_excluded = _build_rules(
+        excluded = GitIgnore.from_lines(
             excluded_patterns,
-            to_unix_path(excluded_patterns_directory_path or submission_directory_path)
+            directory=_to_relative_path(excluded_patterns_directory_path or submission_directory_path, submission_directory_path),
         )
 
         files = {
             name: path
             for name, path in files.items()
-            if not is_excluded(name)
+            if not excluded.is_ignored(name)
         }
 
     return files
@@ -164,7 +141,7 @@ def list_model_files(
     return _list_files(
         model_directory_path,
         IGNORED_MODEL_FILES,
-        use_parent_gitignore=True,
+        root_directory_path=submission_directory_path,
     )
 
 

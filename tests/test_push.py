@@ -14,26 +14,24 @@ from crunch.unstructured import CodeLoadError, File, ParticipantVisibleError
 from crunch.utils import to_unix_path
 
 
-def _workspace(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> str:
+def _workspace(tmp_path: pathlib.Path) -> str:
     for name in ("main.py", "requirements.txt", "resources/model.joblib", "resources_v2/model.joblib", "resources_sub6/bundle.pt", "catboost_info/learn_error.tsv", "sub/main.py", "sub/weights.pt", "sub/models/a.bin", "models/b.bin"):
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("content")
 
-    # the ignore rules resolve the paths from the current directory, and `crunch push` runs from the project's root
-    monkeypatch.chdir(tmp_path)
     return str(tmp_path)
 
 
-def test_without_patterns_only_the_model_directory_is_left_out(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
-    files = list_code_files(_workspace(tmp_path, monkeypatch), "resources_v2")
+def test_without_patterns_only_the_model_directory_is_left_out(tmp_path: pathlib.Path):
+    files = list_code_files(_workspace(tmp_path), "resources_v2")
 
     assert "resources_v2/model.joblib" not in files
     assert {"resources/model.joblib", "resources_sub6/bundle.pt", "catboost_info/learn_error.tsv", "sub/weights.pt"} <= set(files)
 
 
-def test_patterns_from_the_root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
-    root = _workspace(tmp_path, monkeypatch)
+def test_patterns_from_the_root(tmp_path: pathlib.Path):
+    root = _workspace(tmp_path)
 
     files = list_code_files(root, "resources_v2", ["resources/", "resources_*/", "catboost_info/", "*.pt", "/models/"], root)
 
@@ -41,8 +39,8 @@ def test_patterns_from_the_root(tmp_path: pathlib.Path, monkeypatch: pytest.Monk
     assert sorted(files) == ["main.py", "requirements.txt", "sub/main.py", "sub/models/a.bin"]
 
 
-def test_patterns_are_relative_to_the_call_directory(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
-    root = _workspace(tmp_path, monkeypatch)
+def test_patterns_are_relative_to_the_call_directory(tmp_path: pathlib.Path):
+    root = _workspace(tmp_path)
 
     files = list_code_files(root, "resources_v2", ["models/", "*.pt", "*.joblib"], str(tmp_path / "sub"))
 
@@ -119,6 +117,14 @@ def test_the_ignore_rules_apply_to_the_model_files(tmp_path: pathlib.Path, monke
     files = list_model_files(str(tmp_path), "resources")
 
     assert sorted(files) == [".gitignore", "model.pt"]
+
+
+def test_the_project_gitignore_applies_to_a_nested_model_directory(tmp_path: pathlib.Path):
+    _write(tmp_path, "models/v1/model.pt", "models/v1/cache.tmp", "models/v1/sub/notes.txt")
+    _write(tmp_path, ".gitignore", content="*.tmp\n")
+    _write(tmp_path, "models/.gitignore", content="notes.txt\n")
+
+    assert sorted(list_model_files(str(tmp_path), "models/v1")) == ["model.pt"]
 
 
 def test_the_prediction_files_keep_their_relative_path(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
