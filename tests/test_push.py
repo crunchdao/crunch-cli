@@ -144,6 +144,31 @@ def test_the_prediction_files_keep_their_relative_path(tmp_path: pathlib.Path, m
     assert files["images/a.tar"] == to_unix_path(str(prediction / "images" / "a.tar"))
 
 
+def test_the_gitignored_files_are_counted(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]):
+    _write(tmp_path, "main.py", "notes.txt", "resources/model.pt", "resources/sub/weights.pt", "prediction/a.parquet", "prediction/b.log")
+    _write(tmp_path, ".gitignore", content="resources/\nnotes.txt\n")
+    _write(tmp_path, "prediction/.gitignore", content="*.log\n")
+
+    assert "notes.txt" not in list_code_files(str(tmp_path), "resources")
+    assert capsys.readouterr().out == "1 code file ignored by your .gitignore\n"
+
+    assert list_model_files(str(tmp_path), "resources") == {}
+    assert capsys.readouterr().out == "2 model files ignored by your .gitignore\n"
+
+    assert list(list_prediction_files(str(tmp_path / "prediction"))) == ["a.parquet"]
+    assert capsys.readouterr().out == "1 prediction file ignored by your .gitignore\n"
+
+
+def test_the_files_that_are_never_sent_are_not_counted_as_gitignored(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]):
+    _write(tmp_path, "main.py", "__pycache__/main.pyc", "data/X.parquet", "resources/.DS_Store", "resources/model.pt")
+    _write(tmp_path, ".gitignore", content="__pycache__/\ndata/\n.DS_Store\n")
+
+    list_code_files(str(tmp_path), "resources")
+    list_model_files(str(tmp_path), "resources")
+
+    assert capsys.readouterr().out == ""
+
+
 def _quota(
     *,
     prediction_size: int = 1_000,

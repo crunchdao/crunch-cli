@@ -47,6 +47,7 @@ class RequirementsMode(Enum):
 
 
 def _list_files(
+    group_name: str,
     directory_path: str,
     ignored_paths: list[str],
     *,
@@ -67,6 +68,7 @@ def _list_files(
     git_ignore = GitIgnore.from_files(root_directory_path)
     git_ignore_prefix = _to_relative_path(directory_path, root_directory_path)
     found_files: dict[str, str] = {}
+    gitignored_count = 0
 
     for root, _, files in os.walk(directory_path, topdown=False):
         root = to_unix_path(root)
@@ -84,9 +86,13 @@ def _list_files(
                 continue
 
             if git_ignore.is_ignored(posixpath.join(git_ignore_prefix, relative_path)):
+                gitignored_count += 1
                 continue
 
             found_files[relative_path] = absolute_path
+
+    if gitignored_count:
+        print(f"{gitignored_count} {group_name} file{'s' if gitignored_count > 1 else ''} ignored by your .gitignore")
 
     return found_files
 
@@ -105,6 +111,7 @@ def list_code_files(
     is_in_colab = os.getenv(COLAB_DETECTION_ENV_VAR) is not None
 
     files = _list_files(
+        "code",
         submission_directory_path,
         [
             *IGNORED_CODE_FILES,
@@ -139,6 +146,7 @@ def list_model_files(
     )
 
     return _list_files(
+        "model",
         model_directory_path,
         IGNORED_MODEL_FILES,
         root_directory_path=submission_directory_path,
@@ -150,6 +158,7 @@ def list_prediction_files(
 ):
     # only the `.gitignore` files of the prediction directory apply, not the project's, which often ignores the predictions
     return _list_files(
+        "prediction",
         prediction_directory_path,
         [
             *IGNORED_MODEL_FILES,
