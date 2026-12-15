@@ -77,8 +77,8 @@ def _list_files(
             root = ""
 
         for file in files:
-            relative_path = to_unix_path(os.path.join(root, file))
-            absolute_path = to_unix_path(os.path.join(directory_path, relative_path))
+            relative_path = posixpath.join(root, file)
+            absolute_path = posixpath.join(directory_path, relative_path)
 
             if always_ignored.is_ignored(relative_path):
                 continue
