@@ -233,7 +233,8 @@ def run_logs(
 ):
     FOLLOW_POLL_INTERVAL = 5
     FOLLOW_TRIES_AFTER_COMPLETION = 2
-    UNORDERED_SERVICE_LINES = ("Created Task: ", "Changed status: PENDING", "Changed status: RUNNING")
+    # written once the backend processes the event, often after the first logs of the run
+    UNORDERED_SERVICE_LINES = ("Created Task: ", "Changed status: QUEUED", "Changed status: PENDING", "Machine unavailable: ", "Changed status: RUNNING")
 
     run = _get_run(repository, run_id)
 
@@ -724,6 +725,8 @@ def _to_enriched_status(run: Run):
 
     if status == RunStatus.CREATED:
         return "created"
+    elif status == RunStatus.QUEUED:
+        return "queued"
     elif status == RunStatus.PENDING:
         return "pending"
     elif status == RunStatus.RUNNING:

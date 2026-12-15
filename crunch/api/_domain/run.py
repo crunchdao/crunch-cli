@@ -14,7 +14,8 @@ if TYPE_CHECKING:
 
 class RunStatus(ApiEnum):
     CREATED = "CREATED"
-    PENDING = "PENDING"
+    QUEUED = "QUEUED"  # submitted, waiting for a free slot
+    PENDING = "PENDING"  # looking for a machine, or starting it
     RUNNING = "RUNNING"
     CLEANING = "CLEANING"
     COMPLETED = "COMPLETED"

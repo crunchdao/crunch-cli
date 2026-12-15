@@ -10,7 +10,7 @@ from crunch import store
 import click
 
 from crunch.api import RunStatus, RuntimeOptionStatus
-from crunch.command.run import RunWaitExitCode, RunWaitUntil, _format_run_duration, run_create, run_wait
+from crunch.command.run import RunWaitExitCode, RunWaitUntil, _format_run_duration, _to_enriched_status, run_create, run_wait  # pyright: ignore[reportPrivateUsage]
 
 
 def _run(*, status: RunStatus, started_at: datetime | None = None, duration: timedelta | None = None):
@@ -71,6 +71,15 @@ class FormatRunDurationTest(unittest.TestCase):
         started_at = datetime(2026, 11, 20, 15, 30, 17)
 
         self.assertIsNone(_format_run_duration(_run(status=RunStatus.COMPLETED, started_at=started_at, duration=timedelta())))
+
+
+class EnrichedStatusTest(unittest.TestCase):
+
+    def test_queued(self):
+        self.assertEqual("queued", _to_enriched_status(_run(status=RunStatus.QUEUED)))  # pyright: ignore[reportArgumentType]
+
+    def test_queued_is_parsed(self):
+        self.assertIs(RunStatus.QUEUED, RunStatus("QUEUED"))
 
 
 class RunWaitTest(unittest.TestCase):
