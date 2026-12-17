@@ -71,7 +71,7 @@ class LocalRunner(Runner):
             self.logger.info("")
 
             now_time = time.strftime("%H:%M:%S", time.gmtime(time.time() - start))
-            self.logger.info("duration - time={%s}" % (now_time))
+            self.logger.info(f"duration - time={now_time}")
 
             memory_after = get_process_memory()
             memory_consumed = memory_after - memory_before
