@@ -319,6 +319,7 @@ def convert_if_necessary(
 @click.option("--no-pip-freeze", is_flag=True, help="Do not do a `pip freeze` to know preferred packages version.")
 @click.option("--dry", is_flag=True, help="Prepare file but do not really create the submission.")
 @click.option("-x", "--exclude", "excluded_patterns", multiple=True, help="Leave the files matching this `.gitignore` pattern out of the code, for this push only, as if written in a `.gitignore` of the current directory. Repeatable.")
+@click.option("--verbose", is_flag=True, help="Show every step of the submission check, not only its result.")
 def push(
     message: str | None,
     main_file_path: str,
@@ -326,6 +327,7 @@ def push(
     no_pip_freeze: bool,
     dry: bool,
     excluded_patterns: tuple[str, ...],
+    verbose: bool,
 ):
     from crunch.command.push import push
 
@@ -346,16 +348,19 @@ def push(
             dry=dry,
             excluded_patterns=list(excluded_patterns),
             excluded_patterns_directory_path=call_directory_path,
+            verbose=verbose,
         )
 
 
 @cli.command(help="Send the new submission of your prediction files, if the competition accepts them. Every file of DIRECTORY (by default, the `prediction/` directory of the project) is sent, except the ones ignored by a `.gitignore` inside it.")
 @click.option("-m", "--message", default=None, help=f"Specify the change of your predictions. (like a commit message, limited to {constants.SUBMISSION_MESSAGE_LENGTH} characters)")
 @click.option("--dry", is_flag=True, help="Prepare file but do not really create the submission.")
+@click.option("--verbose", is_flag=True, help="Show every step of the submission check, not only its result.")
 @click.argument("prediction_directory_path", metavar="[DIRECTORY]", type=click.Path(exists=True, file_okay=False), required=False)
 def push_prediction(
     message: str | None,
     dry: bool,
+    verbose: bool,
     prediction_directory_path: str | None,
 ):
     from crunch.command.push import push_prediction
@@ -374,6 +379,7 @@ def push_prediction(
         message=message,
         prediction_directory_path=prediction_directory_path or repository.prediction_directory_path,
         dry=dry,
+        verbose=verbose,
     )
 
 
