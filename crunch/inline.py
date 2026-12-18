@@ -211,6 +211,7 @@ class _Inline:
         notebook_file_name: str = "notebook.ipynb",
         main_file_name: str = DEFAULT_MAIN_FILE_PATH,
         print_convert_logs: bool = False,
+        verbose: bool = False,
     ):
         if message is None:
             message = input("Message: ")
@@ -266,6 +267,7 @@ class _Inline:
                 notebook_file_name=notebook_file_name,
                 main_file_name=main_file_name,
                 print_convert_logs=print_convert_logs,
+                verbose=verbose,
             )
         except click.Abort:
             print("aborted", file=sys.stderr)
@@ -288,6 +290,7 @@ class _Inline:
         notebook_file_name: str,
         main_file_name: str,
         print_convert_logs: bool,
+        verbose: bool,
     ):
         from IPython.display import Markdown, display  # type: ignore
 
@@ -324,6 +327,7 @@ class _Inline:
                 fallback_submitter_imprint=self._submitter_imprint,
                 freeze_opt_out_hint="`include_installed_packages_version=False`",
                 load_submission_module=lambda: self._submission_module,
+                verbose=verbose,
             )
         except ApiException as error:
             print("\n---")
@@ -365,6 +369,7 @@ class _Inline:
         self,
         message: str | None = None,
         prediction_directory_path: str | None = None,
+        verbose: bool = False,
     ):
         from crunch.command.push import push_prediction
 
@@ -379,6 +384,7 @@ class _Inline:
                 dry=False,
                 fallback_submitter_imprint=self._submitter_imprint,
                 load_submission_module=lambda: self._submission_module,
+                verbose=verbose,
             )
         except ApiException as error:
             print("\n---")

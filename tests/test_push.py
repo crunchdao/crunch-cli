@@ -366,6 +366,42 @@ def test_a_submission_check_that_cannot_load_lets_the_server_decide(capsys: pyte
     assert "submission check: could not be loaded, the server will check the files" in capsys.readouterr().err
 
 
+def _logging_submission_module(error: Exception | None = None) -> mock.MagicMock:
+    def check(**arguments: Any) -> None:
+        print("Finding report file took 0:00:00.001")
+        if error is not None:
+            raise error
+
+    submission_module = mock.MagicMock()
+    submission_module.check.side_effect = check
+    return submission_module
+
+
+def test_the_steps_of_the_submission_check_are_hidden(capsys: pytest.CaptureFixture[str]):
+    submission_module = _logging_submission_module()
+
+    _check_submission_files(lambda: submission_module, SubmissionType.CODE, submission_files={}, model_files={})
+
+    assert "Finding report file" not in capsys.readouterr().out
+
+
+def test_verbose_shows_the_steps_of_the_submission_check(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]):
+    _push_prediction(tmp_path, submission_module=_logging_submission_module(), verbose=True)
+
+    assert "Finding report file" in capsys.readouterr().out
+
+
+def test_a_hidden_submission_check_still_says_why_it_refuses(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]):
+    submission_module = _logging_submission_module(ParticipantVisibleError("missing `Method description.md`"))
+
+    with pytest.raises(click.Abort):
+        _push_prediction(tmp_path, submission_module=submission_module)
+
+    output = capsys.readouterr()
+    assert "Finding report file" not in output.out
+    assert "submission: missing `Method description.md`" in output.err
+
+
 def test_a_code_push_checks_its_code_and_model_files_before_uploading(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]):
     _write(tmp_path, "main.py", "requirements.txt", "resources/model.pt")
 

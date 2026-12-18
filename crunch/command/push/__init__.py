@@ -3,11 +3,11 @@ import posixpath
 import re
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from datetime import datetime, timezone
 from enum import Enum, auto
 from functools import partial
-from io import BytesIO
+from io import BytesIO, StringIO
 from typing import TYPE_CHECKING, BinaryIO, Callable, Generator, Literal, overload
 
 import click
@@ -402,6 +402,7 @@ def push(
     excluded_patterns: list[str] | None = None,
     excluded_patterns_directory_path: str | None = None,
     load_submission_module: Callable[[], "SubmissionModule | None"] | None = None,
+    verbose: bool = False,
 ) -> None:
     ...
 
@@ -421,6 +422,7 @@ def push(
     excluded_patterns: list[str] | None = None,
     excluded_patterns_directory_path: str | None = None,
     load_submission_module: Callable[[], "SubmissionModule | None"] | None = None,
+    verbose: bool = False,
 ) -> Submission:
     ...
 
@@ -439,6 +441,7 @@ def push(
     excluded_patterns: list[str] | None = None,
     excluded_patterns_directory_path: str | None = None,
     load_submission_module: Callable[[], "SubmissionModule | None"] | None = None,
+    verbose: bool = False,
 ) -> Submission | None:
     _ensure_message_length(message)
 
@@ -459,6 +462,7 @@ def push(
         SubmissionType.CODE,
         submission_files=found_code_files,
         model_files=found_model_files,
+        verbose=verbose,
     )
 
     code_files: dict[str, Upload] = {}
@@ -517,6 +521,7 @@ def push_prediction(
     dry: bool,
     fallback_submitter_imprint: str | None = None,
     load_submission_module: Callable[[], "SubmissionModule | None"] | None = None,
+    verbose: bool = False,
 ) -> Submission | None:
     _ensure_message_length(message)
 
@@ -544,6 +549,7 @@ def push_prediction(
         SubmissionType.PREDICTION,
         submission_files=found_prediction_files,
         model_files={},
+        verbose=verbose,
     )
 
     prediction_files: dict[str, Upload] = {}
@@ -594,6 +600,7 @@ def _check_submission_files(
     *,
     submission_files: dict[str, str],
     model_files: dict[str, str],
+    verbose: bool = False,
 ) -> None:
     from crunch.unstructured import File, ParticipantVisibleError
 
@@ -606,18 +613,20 @@ def _check_submission_files(
     if module is None:
         return
 
+    # the competition's check logs each of its steps: only its verdict matters, unless asked
     try:
-        module.check(
-            submission_type=submission_type,
-            submission_files=[
-                File.from_local(absolute_path, name)
-                for name, absolute_path in submission_files.items()
-            ],
-            model_files=[
-                File.from_local(absolute_path, name)
-                for name, absolute_path in model_files.items()
-            ],
-        )
+        with nullcontext() if verbose else redirect_stdout(StringIO()):
+            module.check(
+                submission_type=submission_type,
+                submission_files=[
+                    File.from_local(absolute_path, name)
+                    for name, absolute_path in submission_files.items()
+                ],
+                model_files=[
+                    File.from_local(absolute_path, name)
+                    for name, absolute_path in model_files.items()
+                ],
+            )
     except ParticipantVisibleError as error:
         print(f"submission: {error}", file=sys.stderr)
         raise click.Abort()
