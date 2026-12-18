@@ -11,10 +11,11 @@ import stat
 import string
 import subprocess
 import sys
-from datetime import timedelta
+from contextlib import nullcontext
+from datetime import datetime, timedelta
 from threading import Timer
 from time import sleep
-from typing import Any, Callable, Generator, TypeAlias
+from typing import Any, Callable, ContextManager, Generator, TypeAlias
 from urllib.parse import urljoin
 from uuid import uuid4
 
@@ -27,6 +28,7 @@ import crunch.store as store
 from crunch.api import Client, Competition, InvalidRunTokenException, Language, LibraryInstallation, ModelTooBigException, PhaseType, PredictionAlreadySubmittedException, PredictionTooBigException, RunnerRun, Upload
 from crunch.download import download_data_files, download_file, download_files
 from crunch.runner.installation import InstallationBatch, plan_installation
+from crunch.runner.package_index import PackageIndex
 from crunch.runner.runner import Runner
 from crunch.runner.tracing import GpuPresence, RemoteTraceExporter, RunnerTracer, to_execute_span_attributes
 from crunch.runner.types import KwargsLike
@@ -38,6 +40,36 @@ LastModifications: TypeAlias = dict[str, int]
 
 CONFLICTING_GPU_PACKAGES = [
     "nvidia_cublas_cu11"
+]
+
+"""
+Always in the user's environment, the packages without isolation are built with them.
+"""
+ENVIRONMENT_PACKAGES = [
+    "pip",
+    "setuptools",
+]
+
+"""
+Needed to load the data and to save the prediction.
+"""
+REQUIRED_PACKAGES = [
+    "pandas",
+    "pyarrow",
+    "numpy",
+]
+
+"""
+What the submissions without a packages date always had, even if they do not ask for it.
+"""
+UNDATED_PACKAGES = [
+    "pandas<3",
+    "pyarrow<26",
+    "numpy<2",
+    "certifi>=2026.10.23",
+    "scipy<2",
+    "scikit-learn<2",
+    "joblib<2",
 ]
 
 """
@@ -150,6 +182,7 @@ class CloudRunner(Runner):
         phase_type: PhaseType,
         chain_height: int,
         crunch_cli_commit_hash: str,
+        packages_date: datetime | None,
         timeout: int | None,
         # ---
         max_retry: int,
@@ -194,6 +227,7 @@ class CloudRunner(Runner):
         self.phase_type = phase_type
         self.chain_height = chain_height
         self.crunch_cli_commit_hash = crunch_cli_commit_hash
+        self.packages_date = packages_date
         self.timeout = timeout
 
         self.max_retry = max_retry
@@ -263,6 +297,7 @@ class CloudRunner(Runner):
         if "install python requirements":
             requirements_txt_name = "requirements.txt"
             requirements_txt_url = code_file_urls.pop(requirements_txt_name, None)
+            requirements_txt_path = None
             if requirements_txt_url is not None:
                 requirements_txt_path = os.path.join(self.context_directory, requirements_txt_name)
 
@@ -273,11 +308,14 @@ class CloudRunner(Runner):
                     verbose=True,
                     progress_bar=False,
                 )
-
-                with self._span("installing python requirements"):
-                    self._install_python_requirements(requirements_txt_path)
             else:
                 self.logger.info("no requirements.txt found")
+
+            with self._span("creating python environment"):
+                self._create_python_environment()
+
+            with self._span("installing python requirements"):
+                self._install_python_requirements(requirements_txt_path)
 
         with self._span("installing crunch-cli"):
             self._install_crunch_cli()
@@ -388,7 +426,10 @@ class CloudRunner(Runner):
             if os.path.exists(path) and len(os.listdir(path)) == 0:
                 os.rmdir(path)
 
-    def _install_python_requirements(self, requirements_txt_path: str):
+    def _create_python_environment(self):
+        self.bash("venv", [sys.executable, "-I", "-m", "venv", "--clear", "--without-pip", self.venv_directory])
+
+    def _install_python_requirements(self, requirements_txt_path: str | None):
         installation = self._download_installation(Language.PYTHON)
 
         constraints_txt_path = os.path.join(self.context_directory, "python-constraints.txt")
@@ -397,8 +438,13 @@ class CloudRunner(Runner):
 
         constraints_args = ["-c", constraints_txt_path]
 
-        with open(requirements_txt_path) as fd:
-            requirement_lines = fd.read().splitlines()
+        requirement_lines: list[str] = []
+        requirements_args: list[str] = []
+        if requirements_txt_path is not None:
+            with open(requirements_txt_path) as fd:
+                requirement_lines = fd.read().splitlines()
+
+            requirements_args = ["-r", requirements_txt_path]
 
         try:
             batches = plan_installation(requirement_lines, installation.build_dependencies)
@@ -406,22 +452,52 @@ class CloudRunner(Runner):
             self.logger.error(f"build dependencies are cyclic, ignoring them: {error.args[1]}")
             batches = []
 
-        if batches:
-            self.logger.info(f"some libraries need others to be built, installing them in {len(batches)} steps first")
+        if self.packages_date is not None:
+            self.logger.info(f"installing the packages as they were on {self.packages_date}")
 
-        for index, batch in enumerate(batches, start=1):
-            self._log_installation_batch(batch, index, len(batches))
+            requirements_args.extend(REQUIRED_PACKAGES)
 
-            self.pip([
-                *([] if batch.build_isolation else ["--no-build-isolation"]),
-                *batch.lines,
-                *constraints_args,
-            ])
+        with self._open_package_index(self.packages_date, requirement_lines) as package_index:
+            self.pip(ENVIRONMENT_PACKAGES, package_index)
 
-        self.pip([
-            "-r", requirements_txt_path,
-            *constraints_args,
-        ])
+            if self.packages_date is None:
+                self.pip(UNDATED_PACKAGES, package_index)
+
+            if batches:
+                self.logger.info(f"some libraries need others to be built, installing them in {len(batches)} steps first")
+
+            for index, batch in enumerate(batches, start=1):
+                self._log_installation_batch(batch, index, len(batches))
+
+                self.pip([
+                    *([] if batch.build_isolation else ["--no-build-isolation"]),
+                    *batch.lines,
+                    *constraints_args,
+                ], package_index)
+
+            if requirements_args:
+                self.pip([
+                    *requirements_args,
+                    *constraints_args,
+                ], package_index)
+
+    def _open_package_index(
+        self,
+        date: datetime | None,
+        requirement_lines: list[str] | None = None,
+    ) -> ContextManager[PackageIndex | None]:
+        """
+        The submissions without a packages date use the indexes of the image's `pip.conf`.
+        """
+
+        if self.packages_date is None:
+            return nullcontext()
+
+        return PackageIndex(
+            date=date,
+            requirement_lines=requirement_lines or [],
+            logger=self.logger,
+        )
 
     def _log_installation_batch(self, batch: InstallationBatch, index: int, count: int):
         names = ", ".join(
@@ -443,12 +519,20 @@ class CloudRunner(Runner):
             sys.exit(1)
 
     def _install_crunch_cli(self):
-        self.pip([
-            "--upgrade",
-            "--force-reinstall",
-            "--no-deps",
-            f"https://codeload.github.com/crunchdao/crunch-cli/zip/{self.crunch_cli_commit_hash}"
-        ])
+        """
+        Always the version of the runner, even for an older submission.
+        """
+
+        with self._open_package_index(date=None) as package_index:
+            self.pip([
+                "--upgrade",
+                "--force-reinstall",
+                "--no-deps",
+                f"https://codeload.github.com/crunchdao/crunch-cli/zip/{self.crunch_cli_commit_hash}"
+            ], package_index)
+
+            # already installed: only its missing or incompatible dependencies are
+            self.pip(["crunch-cli"], package_index)
 
     def _fix_gpu_requirements(self):
         self.bash("pip", [
@@ -607,20 +691,30 @@ class CloudRunner(Runner):
     def pip(
         self,
         arguments: list[str],
+        package_index: PackageIndex | None,
     ):
+        index_args: list[str] = []
+        env = self.venv_env
+        if package_index is not None:
+            index_args = ["--index-url", package_index.url, "--no-cache-dir"]
+            env["PIP_CONFIG_FILE"] = os.devnull  # the other indexes would be used too
+
         self.bash(
             "pip",
             [
-                "pip3", "install",
+                sys.executable, "-I", "-m", "pip",
+                "--python", os.path.join(self.venv_directory, "bin", "python"),
+                "install",
                 "--root-user-action", "ignore",
                 "--disable-pip-version-check",
                 "--no-input",
                 "--no-color",
                 "--progress-bar", "off",
                 "--resume-retries", "5",  # https://ichard26.github.io/blog/2025/04/whats-new-in-pip-25.1/#resumable-downloads
+                *index_args,
                 *arguments
             ],
-            self.venv_env
+            env
         )
 
     def change_data_permissions(self, *, can_access: bool):

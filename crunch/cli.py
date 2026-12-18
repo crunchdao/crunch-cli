@@ -1058,6 +1058,7 @@ def local(
 @click.option("--phase-type", "phase_type_string", envvar="PHASE_TYPE", type=click.Choice([PhaseType.SUBMISSION.name, PhaseType.OUT_OF_SAMPLE.name]), default=PhaseType.SUBMISSION.name)
 @click.option("--chain-height", envvar="CHAIN_HEIGHT", type=int, default=1)
 @click.option("--crunch-cli-commit-hash", default="master", envvar="CRUNCH_CLI_COMMIT_HASH")
+@click.option("--packages-date", "packages_date_string", envvar="PACKAGES_DATE", default=None, help="Install the python packages as they were on this date.")
 # ---
 @click.option("--max-retry", envvar="MAX_RETRY", default=3, type=int)
 @click.option("--retry-seconds", envvar="RETRY_WAIT", default=60, type=int)
@@ -1086,6 +1087,7 @@ def cloud(
     phase_type_string: str,
     chain_height: int,
     crunch_cli_commit_hash: str,
+    packages_date_string: str | None,
     # ---
     max_retry: int,
     retry_seconds: int
@@ -1113,6 +1115,9 @@ def cloud(
         sys.exit(1)
 
     phase_type = PhaseType[phase_type_string]
+
+    from .runner.package_index import parse_date
+    packages_date = parse_date(packages_date_string) if packages_date_string else None
 
     code_directory = code_directory.replace("{context}", context_directory)
     prediction_directory = prediction_directory.replace("{context}", context_directory)
@@ -1152,6 +1157,7 @@ def cloud(
         phase_type,
         chain_height,
         crunch_cli_commit_hash,
+        packages_date,
         timeout,
         # ---
         max_retry,
