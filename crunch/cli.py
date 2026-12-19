@@ -1046,6 +1046,7 @@ def local(
 @click.option("--scoring-directory", envvar="SCORING_DIRECTORY", default="{context}/scoring")
 @click.option("--venv-directory", envvar="VENV_DIRECTORY", default="{context}/venv")
 @click.option("--data-directory", envvar="DATA_DIRECTORY", default="{context}/data")
+@click.option("--data-cache-directory", envvar="DATA_CACHE_DIRECTORY", default=None)
 @click.option("--code-directory", envvar="CODE_DIRECTORY", default="{context}/code")
 @click.option("--model-directory", envvar="MODEL_DIRECTORY", default="model")
 @click.option("--prediction-directory", envvar="PREDICTION_DIRECTORY", default="{context}/prediction")
@@ -1074,6 +1075,7 @@ def cloud(
     scoring_directory: str,
     venv_directory: str,
     data_directory: str,
+    data_cache_directory: str | None,
     code_directory: str,
     model_directory: str,
     prediction_directory: str,
@@ -1144,6 +1146,7 @@ def cloud(
         scoring_directory,
         venv_directory,
         data_directory,
+        data_cache_directory,
         code_directory,
         main_file,
         # ---

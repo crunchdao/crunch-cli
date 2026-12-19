@@ -14,7 +14,7 @@ from crunch.external.humanfriendly import format_size
 from crunch.runner.runner import Runner
 from crunch.runner.tracing import LocalTraceExporter, RunnerTracer, VoidTraceExporter, to_execute_span_attributes
 from crunch.runner.types import KwargsLike
-from crunch.runner.unstructured import RunnerContext, RunnerExecutorContext, UserModule
+from crunch.runner.unstructured import InstallDataFuse, RunnerContext, RunnerExecutorContext, UserModule
 from crunch.unstructured import RunnerModule
 from crunch.utils import get_process_memory, smart_call
 
@@ -194,7 +194,7 @@ class LocalRunnerContext(RunnerContext):
         trace: bool = True,
         span_hidden_parameters: list[str] | None = None,
         span_attributes: KwargsLike | None = None,
-        install_data_fuse: bool = True,  # unavailable locally
+        install_data_fuse: InstallDataFuse = True,  # unavailable locally
         log_limits: tuple[int, int] = (0, 0),  # unavailable locally
     ) -> None:
         self.logger.info(f"executing - command={command}")
