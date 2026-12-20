@@ -5,15 +5,16 @@ from types import ModuleType
 from typing import Any, Callable, Literal, TypeAlias
 
 from crunch.runner.types import KwargsLike
+from crunch.utils import Missing
 
 DEFAULT_LOG_LIMITS: tuple[int, int] = (1000, 500)
 
+InstallDataFuse: TypeAlias = bool | Literal["dangerously-keep-data-readable"]
 """
 - `True`: the user's code can read the data until the fuse is tripped, which hides it.
 - `False`: the user's code can never read the data.
 - `"dangerously-keep-data-readable"`: the user's code can always read all of the data, nothing ever hides it. Required to use the data cache, which is read-only: its files cannot be hidden.
 """
-InstallDataFuse: TypeAlias = bool | Literal["dangerously-keep-data-readable"]
 
 
 class RunnerContext(ABC):
@@ -163,9 +164,6 @@ class RunnerExecutorContext(ABC):
         pass  # pragma: no cover
 
 
-_sentinel = object()
-
-
 class UserModule(ABC):
 
     def get_function(
@@ -183,11 +181,11 @@ class UserModule(ABC):
         self,
         name: str,
         *,
-        default: Any | None = _sentinel,
-    ) -> Any | None:
+        default: Any = Missing,
+    ) -> Any:
         value = getattr(self.module, name, default)
 
-        if value is _sentinel and default is _sentinel:
+        if value is Missing:
             raise ValueError(f"no `{name}` value found")
 
         return value

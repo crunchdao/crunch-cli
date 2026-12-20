@@ -15,7 +15,7 @@ from datetime import timedelta
 from threading import Timer
 from time import sleep
 from typing import Any, Callable, Generator, TypeAlias
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import urljoin
 from uuid import uuid4
 
 import requests
@@ -24,9 +24,8 @@ from crunch_convert.requirements_txt import parse_from_file
 from retry import retry
 
 import crunch.store as store
-from crunch.api import Client, Competition, DataFiles, InvalidRunTokenException, Language, LibraryInstallation, ModelTooBigException, PhaseType, PredictionAlreadySubmittedException, PredictionTooBigException, RunnerRun, Upload
+from crunch.api import Client, Competition, InvalidRunTokenException, Language, LibraryInstallation, ModelTooBigException, PhaseType, PredictionAlreadySubmittedException, PredictionTooBigException, RunnerRun, Upload
 from crunch.download import download_data_files, download_file, download_files
-from crunch.external.humanfriendly import format_size
 from crunch.runner.installation import InstallationBatch, plan_installation
 from crunch.runner.runner import Runner
 from crunch.runner.tracing import GpuPresence, RemoteTraceExporter, RunnerTracer, to_execute_span_attributes
@@ -870,49 +869,15 @@ class CloudRunner(Runner):
         data_files = data_release.data_files
         assert data_files is not None, "the data release of a run always has its data files"
 
-        self._link_data_cache(data_files)
-
-        download_data_files(
+        _, self.data_cache_used = download_data_files(
             self.data_directory,
             data_files,
             force=False,
             logger=self.logger,
             verbose=True,
             progress_bar=False,
+            data_cache_directory_path=self.data_cache_directory,
         )
-
-    def _link_data_cache(self, data_files: DataFiles):
-        """
-        Links the files that are in the data cache, at `<domain>/<path>` of their url.
-        The others are then downloaded.
-        """
-
-        if self.data_cache_directory is None:
-            return
-
-        for data_file in data_files.values():
-            if data_file.size == -1:
-                continue
-
-            url = urlsplit(data_file.url)
-            cached_path = os.path.join(self.data_cache_directory, url.netloc, unquote(url.path).lstrip("/"))
-            path = os.path.join(self.data_directory, data_file.name)
-
-            try:
-                cached_size = os.stat(cached_path).st_size
-            except FileNotFoundError:
-                self.logger.warning(f"{path}: not in the data cache")
-                continue
-
-            if cached_size != data_file.size:
-                self.logger.warning(f"{path}: not the same size in the data cache ({cached_size} bytes instead of {data_file.size})")
-                continue
-
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            os.symlink(cached_path, path)
-            self.data_cache_used = True
-
-            self.logger.info(f"{path}: link to {cached_path} ({format_size(cached_size)})")
 
     def report_error_trace(self, trace_content: str):
         if not self._error_reported_fuse.acquire(block=False):

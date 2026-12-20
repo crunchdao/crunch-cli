@@ -121,7 +121,6 @@ class DirectoryContentTest(unittest.TestCase):
 
         runner = CloudRunner.__new__(CloudRunner)
         runner.data_directory = self.root
-        runner.data_cache_directory = None
 
         runner.change_data_permissions(can_access=False)
         runner.change_data_permissions(can_access=True)
@@ -191,9 +190,10 @@ class DataCacheTest(unittest.TestCase):
             for name in names
         }
 
-        with mock.patch("crunch.download.download_file") as download_file:
+        with self.assertLogs(runner.logger, "INFO") as logs, mock.patch("crunch.download.download_file") as download_file:
             runner.prepare_data()
 
+        self.logs = logs.output
         return runner, [os.path.relpath(call.args[1], self.data_directory) for call in download_file.call_args_list]
 
     def test_linked(self):
@@ -203,6 +203,8 @@ class DataCacheTest(unittest.TestCase):
         self.assertEqual(["other-size.csv", "missing.csv"], downloaded)
         self.assertEqual(cached_path, os.readlink(os.path.join(self.data_directory, "wells", "same file.tif")))
         self.assertTrue(runner.data_cache_used)
+        self.assertFalse([line for line in self.logs if "same file.tif" in line])
+        self.assertIn(f"INFO:test:{self.data_directory}: 2 file(s) downloaded, 1 linked from the data cache", self.logs)
 
         mode = os.stat(cached_path).st_mode
         runner.change_data_permissions(can_access=True)

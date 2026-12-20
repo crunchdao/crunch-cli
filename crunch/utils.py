@@ -1,3 +1,4 @@
+import enum
 import logging
 import os
 import re
@@ -5,7 +6,7 @@ import sys
 import warnings
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Generic, Iterable, Sequence, TypeVar, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Final, Generic, Iterable, Sequence, TypeVar
 
 if TYPE_CHECKING:
     import requests
@@ -18,8 +19,17 @@ def get_process_memory() -> int:
     return mem_info.rss
 
 
-class _undefined:
-    pass
+class MissingType(enum.Enum):
+    """The type of `Missing`, like `NoneType` for `None`."""
+
+    Missing = enum.auto()
+
+    def __repr__(self) -> str:
+        return "Missing"
+
+
+Missing: Final = MissingType.Missing
+"""A value that is never a real one, `None` included: for an argument that is not given, or a value not there yet."""
 
 
 _smart_call_ignore: set[str] = set()
@@ -30,14 +40,14 @@ class LazyValue(Generic[_T]):
 
     def __init__(self, factory: Callable[[], _T]):
         self._factory = factory
-        self._value: type[_undefined] | _T = _undefined
+        self._value: _T | MissingType = Missing
 
     @property
     def value(self) -> _T:
-        if self._value is _undefined:
+        if self._value is Missing:
             self._value = self._factory()
 
-        return cast(_T, self._value)
+        return self._value
 
 
 def smart_call(
@@ -75,8 +85,8 @@ def smart_call(
             warn(f"skip param with default value: {name}={parameter.default}")
             continue
 
-        value = values.get(name, _undefined)
-        if value is _undefined:
+        value = values.get(name, Missing)
+        if value is Missing:
             warn(f"unknown parameter: {name}")
             value = None
 

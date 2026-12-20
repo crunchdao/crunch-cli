@@ -2,6 +2,8 @@ from datetime import datetime, timedelta
 from types import GeneratorType
 from typing import Any, Callable, Generator, Iterator, cast
 
+from crunch.utils import Missing
+
 
 def _identity(value: Any) -> Any:
     return value
@@ -63,14 +65,12 @@ class GeneratorWrapper:
         values: list[Any] = []
         durations: list[timedelta] = []
 
-        sentinel = object()
-
         iterator = self.consumer
         while True:
             start = datetime.now()
 
-            y = next(iterator, sentinel)
-            if y is sentinel:
+            y = next(iterator, Missing)
+            if y is Missing:
                 break
 
             took = datetime.now() - start
