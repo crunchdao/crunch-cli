@@ -2,11 +2,19 @@ import logging
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
 from types import ModuleType
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, TypeAlias
 
 from crunch.runner.types import KwargsLike
+from crunch.utils import Missing
 
 DEFAULT_LOG_LIMITS: tuple[int, int] = (1000, 500)
+
+InstallDataFuse: TypeAlias = bool | Literal["dangerously-keep-data-readable"]
+"""
+- `True`: the user's code can read the data until the fuse is tripped, which hides it.
+- `False`: the user's code can never read the data.
+- `"dangerously-keep-data-readable"`: the user's code can always read all of the data, nothing ever hides it. Required to use the data cache, which is read-only: its files cannot be hidden.
+"""
 
 
 class RunnerContext(ABC):
@@ -121,7 +129,7 @@ class RunnerContext(ABC):
         trace: bool = True,
         span_hidden_parameters: list[str] | None = None,
         span_attributes: KwargsLike | None = None,
-        install_data_fuse: bool = True,
+        install_data_fuse: InstallDataFuse = True,
         log_limits: tuple[int, int] = DEFAULT_LOG_LIMITS,
     ) -> None:
         """
@@ -133,7 +141,7 @@ class RunnerContext(ABC):
             trace (bool): Whether to trace the command execution in a span automatically.
             span_hidden_parameters (Optional[List[str]]): The parameters to hide from the span (e.g., contain useless information).
             span_attributes (Optional[KwargsLike]): Additional attributes to merge with the span's attributes.
-            install_data_fuse (bool): Whether to temporarily allow data access, which is only restricted after the data fuse is tripped. If disabled, no data access is ever permitted and triggering the fuse has no effect.
+            install_data_fuse (InstallDataFuse): Whether to temporarily allow data access, which is only restricted after the data fuse is tripped. If disabled, no data access is ever permitted and triggering the fuse has no effect. With `"dangerously-keep-data-readable"`, data access is always permitted and triggering the fuse has no effect.
             log_limits (Tuple[int, int]): The logging output limits are as follows: the first limit is the number of lines as the head and the second limit is the number of lines as the tail. Everything in between will be lost. This is only used in a cloud environment.
 
         Returns:
@@ -156,9 +164,6 @@ class RunnerExecutorContext(ABC):
         pass  # pragma: no cover
 
 
-_sentinel = object()
-
-
 class UserModule(ABC):
 
     def get_function(
@@ -176,11 +181,11 @@ class UserModule(ABC):
         self,
         name: str,
         *,
-        default: Any | None = _sentinel,
-    ) -> Any | None:
+        default: Any = Missing,
+    ) -> Any:
         value = getattr(self.module, name, default)
 
-        if value is _sentinel and default is _sentinel:
+        if value is Missing:
             raise ValueError(f"no `{name}` value found")
 
         return value

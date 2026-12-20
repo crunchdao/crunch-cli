@@ -6,12 +6,14 @@ import subprocess
 import time
 import zipfile
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, overload
+from urllib.parse import unquote, urlsplit
 
 import click
 
 from crunch.constants import MACOS_HIDDEN_FILES
 from crunch.external.humanfriendly import format_size
+from crunch.utils import Missing, MissingType
 
 if TYPE_CHECKING:
     import requests
@@ -28,6 +30,8 @@ __all__ = [
 
 # The server only gives the size of the archives
 _ESTIMATED_UNCOMPRESSED_RATIO = 2.5
+
+_Outcome = Literal["downloaded", "linked", "kept"]
 
 
 class NotEnoughSpaceError(Exception):
@@ -181,6 +185,7 @@ def download_files(
         )
 
 
+@overload
 def download_data_files(
     data_directory_path: str,
     data_files: "DataFiles",
@@ -192,14 +197,53 @@ def download_data_files(
     delete_other_uncompressed_markers: bool = False,
     check_space: bool = False,
     minimum_free_space: int = 0,
-) -> dict[str, str]:
+) -> dict[str, str]: ...
+
+
+@overload
+def download_data_files(
+    data_directory_path: str,
+    data_files: "DataFiles",
+    *,
+    force: bool,
+    logger: logging.Logger,
+    verbose: bool = False,
+    progress_bar: bool = True,
+    delete_other_uncompressed_markers: bool = False,
+    check_space: bool = False,
+    minimum_free_space: int = 0,
+    data_cache_directory_path: str | None,
+) -> tuple[dict[str, str], bool]: ...
+
+
+def download_data_files(
+    data_directory_path: str,
+    data_files: "DataFiles",
+    *,
+    force: bool,
+    logger: logging.Logger,
+    verbose: bool = False,
+    progress_bar: bool = True,
+    delete_other_uncompressed_markers: bool = False,
+    check_space: bool = False,
+    minimum_free_space: int = 0,
+    data_cache_directory_path: str | None | MissingType = Missing,
+) -> dict[str, str] | tuple[dict[str, str], bool]:
     """
     Downloads the data files that are not up to date, and uncompresses the compressed ones.
     Returns the paths of the files given by the server, by key.
 
+    With `data_cache_directory_path`, a file found there at `<domain>/<path>` of its url, with the same size, is linked instead of downloaded.
+    When this argument is given, even as `None`, also returns whether a file was taken from the data cache.
+    An archive taken from it still counts once uncompressed: its link is deleted, but the archive stays readable in the cache.
+
     With `check_space`, raises a `NotEnoughSpaceError` before downloading anything if the files are not expected to fit while leaving `minimum_free_space` bytes free.
     Nothing is checked when every file is up to date.
     """
+
+    data_cache_given = data_cache_directory_path is not Missing
+    if not data_cache_given:
+        data_cache_directory_path = None
 
     paths = {
         key: os.path.join(data_directory_path, data_file.name)
@@ -207,7 +251,7 @@ def download_data_files(
     }
 
     if check_space:
-        required = _estimate_required_space(data_files, paths, force=force)
+        required = _estimate_required_space(data_files, paths, force=force, data_cache_directory_path=data_cache_directory_path)
         available = shutil.disk_usage(data_directory_path).free
 
         if required and required + minimum_free_space > available:
@@ -223,18 +267,22 @@ def download_data_files(
         )
 
     downloaded_count = 0
+    linked_count = 0
     for key, data_file in data_files.items():
-        downloaded = _download_data_file(
+        outcome = _download_data_file(
             data_file,
             paths[key],
             force=force,
             logger=logger,
             verbose=verbose,
             progress_bar=progress_bar,
+            data_cache_directory_path=data_cache_directory_path,
         )
 
-        if downloaded:
+        if outcome == "downloaded":
             downloaded_count += 1
+        elif outcome == "linked":
+            linked_count += 1
 
     available_paths = {
         key: path
@@ -242,18 +290,27 @@ def download_data_files(
         if data_files[key].size != -1
     }
 
-    up_to_date_count = len(available_paths) - downloaded_count
+    up_to_date_count = len(available_paths) - downloaded_count - linked_count
 
-    if downloaded_count and up_to_date_count:
-        summary = f"{downloaded_count} file(s) downloaded, {up_to_date_count} already up to date"
-    elif up_to_date_count:
-        summary = f"{up_to_date_count} file(s) already up to date"
-    else:
-        summary = f"{downloaded_count} file(s) downloaded"
+    counts = [
+        (count, label)
+        for count, label in [
+            (downloaded_count, "downloaded"),
+            (linked_count, "linked from the data cache"),
+            (up_to_date_count, "already up to date"),
+        ]
+        if count
+    ] or [(0, "downloaded")]
+
+    (first_count, first_label), *other_counts = counts
+    summary = ", ".join([f"{first_count} file(s) {first_label}"] + [f"{count} {label}" for count, label in other_counts])
 
     logger.info(f"{data_directory_path}: {summary}")
 
-    return available_paths
+    if not data_cache_given:
+        return available_paths
+
+    return available_paths, linked_count > 0
 
 
 def _estimate_required_space(
@@ -261,6 +318,7 @@ def _estimate_required_space(
     paths: dict[str, str],
     *,
     force: bool,
+    data_cache_directory_path: str | None,
 ) -> int:
     """Returns the most space used at any time, since an archive is only deleted once uncompressed, and a previous file once replaced."""
 
@@ -277,18 +335,23 @@ def _estimate_required_space(
         previous_size = _read_size(path, marker_path)
         ratio = _ESTIMATED_UNCOMPRESSED_RATIO if data_file.compressed else 1
 
-        downloaded = force or previous_size != data_file.size
+        changed = force or previous_size != data_file.size
+        linked = changed and _find_cached_path(data_file, data_cache_directory_path, logger=None) is not None
+        downloaded = changed and not linked
+
         if downloaded:
             used += data_file.size
             required = max(required, used)
 
-        if data_file.compressed and (downloaded or not os.path.exists(marker_path)):
+        if data_file.compressed and (changed or not os.path.exists(marker_path)):
             used += int(data_file.size * ratio)
             required = max(required, used)
 
-            used -= data_file.size
+            # a linked archive takes no space
+            if not linked:
+                used -= data_file.size
 
-        if downloaded and previous_size is not None:
+        if changed and previous_size is not None:
             used -= int(previous_size * ratio)
 
     return required
@@ -302,17 +365,31 @@ def _download_data_file(
     logger: logging.Logger,
     verbose: bool,
     progress_bar: bool,
-) -> bool:
+    data_cache_directory_path: str | None = None,
+) -> _Outcome:
     if data_file.size == -1:
         if verbose:
             logger.info(f"{path}: skip, not given by the server")
 
-        return False
+        return "kept"
 
     marker_path = _to_uncompressed_marker_path(path)
 
-    downloaded = force or _read_size(path, marker_path) != data_file.size
-    if downloaded:
+    outcome: _Outcome = "kept"
+
+    changed = force or _read_size(path, marker_path) != data_file.size
+    cached_path = _find_cached_path(data_file, data_cache_directory_path, logger=logger) if changed else None
+
+    if cached_path is not None:
+        # not logged, even when verbose: the files can be many, and the summary counts them
+        if os.path.lexists(path):
+            os.unlink(path)
+
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.symlink(cached_path, path)
+        outcome = "linked"
+
+    elif changed:
         if not data_file.signed:
             logger.error(f"{path}: signature missing, cannot download the file without being authenticated")
             raise click.Abort()
@@ -325,10 +402,12 @@ def _download_data_file(
             progress_bar=progress_bar,
         )
 
+        outcome = "downloaded"
+
     elif verbose:
         logger.info(f"{path}: already up to date")
 
-    if data_file.compressed and (downloaded or not os.path.exists(marker_path)):
+    if data_file.compressed and (outcome != "kept" or not os.path.exists(marker_path)):
         if os.path.exists(marker_path):
             os.unlink(marker_path)
 
@@ -337,7 +416,35 @@ def _download_data_file(
 
         _uncompress_in_place(path, marker_path, data_file.size)
 
-    return downloaded
+    return outcome
+
+
+def _find_cached_path(
+    data_file: "DataFile",
+    data_cache_directory_path: str | None,
+    *,
+    logger: logging.Logger | None,
+) -> str | None:
+    """The file in the data cache, at `<domain>/<path>` of its url, if it is there with the same size."""
+
+    if data_cache_directory_path is None:
+        return None
+
+    url = urlsplit(data_file.url)
+    cached_path = os.path.join(data_cache_directory_path, url.netloc, unquote(url.path).lstrip("/"))
+
+    try:
+        cached_size = os.stat(cached_path).st_size
+    except FileNotFoundError:
+        return None
+
+    if cached_size != data_file.size:
+        if logger is not None:
+            logger.warning(f"{cached_path}: not the same size in the data cache ({cached_size} bytes instead of {data_file.size})")
+
+        return None
+
+    return cached_path
 
 
 def _to_uncompressed_marker_path(path: str):

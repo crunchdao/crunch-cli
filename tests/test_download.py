@@ -1,6 +1,8 @@
 import io
 import logging
 import os
+import shutil
+import sys
 import tempfile
 import threading
 import unittest
@@ -19,6 +21,8 @@ from crunch.download import NotEnoughSpaceError, cut_url, download_data_files, d
 from crunch.downloader import prepare_all, save_all
 
 _LOGGER_NAME = "test_download"
+
+_needs_links = unittest.skipIf(sys.platform == "win32", "the data cache uses links, and `:` in folder names")
 
 
 class CutUrlTest(unittest.TestCase):
@@ -144,6 +148,114 @@ class DownloadDataFilesTest(unittest.TestCase):
         )
 
 
+    def _cached_path(self, name: str):
+        """Where a served file is in the data cache: at `<domain>/<path>` of its url."""
+
+        return os.path.join(self._data_cache_directory.name, f"127.0.0.1:{self._server.server_address[1]}", "competitions", "structural-break", name)
+
+    def _cache(self, *names: str):
+        self._data_cache_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._data_cache_directory.cleanup)
+
+        for name in names:
+            cached_path = self._cached_path(name)
+            os.makedirs(os.path.dirname(cached_path), exist_ok=True)
+            shutil.copyfile(os.path.join(self._served_directory.name, name), cached_path)
+
+    def _download_with_cache(self, *, verbose: bool = False):
+        logger = logging.getLogger(_LOGGER_NAME)
+
+        with self.assertLogs(logger) as logs:
+            paths, data_cache_used = download_data_files(
+                self._data_directory.name,
+                self._data_files,
+                force=False,
+                logger=logger,
+                verbose=verbose,
+                progress_bar=False,
+                data_cache_directory_path=self._data_cache_directory.name,
+            )
+
+        return paths, data_cache_used, [record.getMessage().replace(self._data_directory.name, "data") for record in logs.records]
+
+    @_needs_links
+    def test_data_cache(self):
+        self._cache("X_train.parquet", "y_train.zip")
+
+        # nothing can be downloaded anymore
+        self._server.shutdown()
+
+        paths, data_cache_used, messages = self._download_with_cache(verbose=True)
+
+        self.assertEqual(
+            [
+                f"{os.path.join('data', 'y_train.zip')}: uncompress",
+                f"{os.path.join('data', 'X_test.parquet')}: skip, not given by the server",
+                "data: 2 file(s) linked from the data cache",
+            ],
+            messages,
+        )
+
+        self.assertTrue(data_cache_used)
+        self.assertTrue(os.path.islink(paths["X_train"]))
+
+        # uncompressed from the link, which is then deleted, but not the cached archive
+        with open(os.path.join(self._data_directory.name, "y_train.parquet"), "rb") as fd:
+            self.assertEqual(b"y" * 5, fd.read())
+
+        self.assertFalse(os.path.lexists(paths["y_train"]))
+        self.assertTrue(os.path.exists(self._cached_path("y_train.zip")))
+
+        _, data_cache_used, messages = self._download_with_cache()
+        self.assertEqual(["data: 2 file(s) already up to date"], messages)
+        self.assertFalse(data_cache_used)
+
+    @_needs_links
+    def test_data_cache_archive_only(self):
+        self._cache("y_train.zip")
+        del self._data_files["X_train"]
+
+        paths, data_cache_used, messages = self._download_with_cache()
+
+        # the link is gone once uncompressed, but the archive stays readable in the cache
+        self.assertEqual(["data: 1 file(s) linked from the data cache"], messages)
+        self.assertFalse(os.path.lexists(paths["y_train"]))
+        self.assertTrue(data_cache_used)
+
+    def test_data_cache_without_it(self):
+        logger = logging.getLogger(_LOGGER_NAME)
+
+        # not given: only the paths, as before
+        paths = download_data_files(self._data_directory.name, self._data_files, force=False, logger=logger, progress_bar=False)
+        self.assertEqual({"X_train", "y_train"}, set(paths))
+
+        # given as None: the same, with the flag
+        paths, data_cache_used = download_data_files(self._data_directory.name, self._data_files, force=False, logger=logger, progress_bar=False, data_cache_directory_path=None)
+        self.assertEqual({"X_train", "y_train"}, set(paths))
+        self.assertFalse(data_cache_used)
+
+    @_needs_links
+    def test_data_cache_partial(self):
+        self._cache("X_train.parquet")
+
+        _, data_cache_used, messages = self._download_with_cache()
+
+        self.assertEqual(["data: 1 file(s) downloaded, 1 linked from the data cache"], messages)
+        self.assertTrue(data_cache_used)
+
+    @_needs_links
+    def test_data_cache_other_size(self):
+        self._cache("X_train.parquet")
+        cached_path = self._cached_path("X_train.parquet")
+        with open(cached_path, "ab") as fd:
+            fd.write(b"more")
+
+        paths, data_cache_used, messages = self._download_with_cache()
+
+        self.assertFalse(data_cache_used)
+        self.assertEqual([f"{cached_path}: not the same size in the data cache (14 bytes instead of 10)", "data: 2 file(s) downloaded"], messages)
+        self.assertFalse(os.path.islink(paths["X_train"]))
+
     def test_download_files(self):
         path = os.path.join(self._data_directory.name, "nested", "X_train.parquet")
 
@@ -260,6 +372,26 @@ class SpaceCheckTest(unittest.TestCase):
         self._write("X.zip", b"x" * 100)
 
         self._assert_required(250, {"X.zip": 100})
+
+    def test_data_cache_takes_no_space(self):
+        data_cache_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(data_cache_directory.cleanup)
+
+        os.makedirs(os.path.join(data_cache_directory.name, "example.com"))
+        for name, size in {"X.parquet": 10, "y.zip": 100}.items():
+            with open(os.path.join(data_cache_directory.name, "example.com", name), "wb") as fd:
+                fd.write(b"x" * size)
+
+        data_files = {
+            name: DataFile(name=name, url=f"https://example.com/{name}", size=size, signed=True, compressed=name.endswith(".zip"))
+            for name, size in {"X.parquet": 10, "y.zip": 100, "z.parquet": 300}.items()
+        }
+
+        with patch("crunch.download.shutil.disk_usage", return_value=Mock(free=-1)), self.assertRaises(NotEnoughSpaceError) as context:
+            download_data_files(self._data_directory.name, data_files, force=False, logger=logging.getLogger(_LOGGER_NAME), check_space=True, data_cache_directory_path=data_cache_directory.name)
+
+        # only the uncompressed archive and the file not in the cache
+        self.assertEqual(250 + 300, context.exception.required)
 
     def test_force_replaces_the_previous_files(self):
         self._write("X.parquet", b"x" * 10)

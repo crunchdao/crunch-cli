@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from urllib.parse import quote
 
 
 @unittest.skipIf(sys.platform == "win32", "the cloud runner only runs on linux")
@@ -135,6 +136,141 @@ class DirectoryContentTest(unittest.TestCase):
 
         self.assertEqual([], os.listdir(self.root))
         self.assertEqual(["z.parquet"], os.listdir(self.outside))
+
+
+@unittest.skipIf(sys.platform == "win32", "the cloud runner only runs on linux")
+class DataCacheTest(unittest.TestCase):
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.data_directory = os.path.join(self._directory.name, "data")
+        self.data_cache_directory = os.path.join(self._directory.name, "data-cache")
+
+        os.makedirs(self.data_directory)
+        self._cache("280/wells/same file.tif", b"same")
+        self._cache("280/other-size.csv", b"longer than expected")
+        self._cache("281/missing.csv", b"miss")
+
+    def tearDown(self):
+        self._directory.cleanup()
+
+    def _cached_path(self, name: str):
+        return os.path.join(self.data_cache_directory, "bucket.example.com", "data-releases", name)
+
+    def _cache(self, name: str, content: bytes):
+        path = self._cached_path(name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fd:
+            fd.write(content)
+
+    def _prepare(self, names: list[str]):
+        """
+        Returns the runner, and the names of the files that were downloaded.
+        """
+
+        import logging
+
+        from crunch.api import DataFile
+        from crunch.runner.cloud import CloudRunner
+
+        runner = CloudRunner.__new__(CloudRunner)
+        runner.data_directory = self.data_directory
+        runner.data_cache_directory = self.data_cache_directory
+        runner.data_cache_used = False
+        runner.logger = logging.Logger("test")
+        runner.run = mock.Mock()
+        runner.run.data.data_files = {
+            name: DataFile(
+                name=name,
+                url=f"https://bucket.example.com/data-releases/280/{quote(name)}?X-Amz-Signature=x",
+                size=-1 if name == "not-given.csv" else 4,
+                signed=True,
+                compressed=False,
+            )
+            for name in names
+        }
+
+        with self.assertLogs(runner.logger, "INFO") as logs, mock.patch("crunch.download.download_file") as download_file:
+            runner.prepare_data()
+
+        self.logs = logs.output
+        return runner, [os.path.relpath(call.args[1], self.data_directory) for call in download_file.call_args_list]
+
+    def test_linked(self):
+        runner, downloaded = self._prepare(["wells/same file.tif", "other-size.csv", "missing.csv", "not-given.csv"])
+
+        cached_path = self._cached_path("280/wells/same file.tif")
+        self.assertEqual(["other-size.csv", "missing.csv"], downloaded)
+        self.assertEqual(cached_path, os.readlink(os.path.join(self.data_directory, "wells", "same file.tif")))
+        self.assertTrue(runner.data_cache_used)
+        self.assertFalse([line for line in self.logs if "same file.tif" in line])
+        self.assertIn(f"INFO:test:{self.data_directory}: 2 file(s) downloaded, 1 linked from the data cache", self.logs)
+
+        mode = os.stat(cached_path).st_mode
+        runner.change_data_permissions(can_access=True)
+        self.assertEqual(mode, os.stat(cached_path).st_mode)
+
+    def test_nothing_in_the_cache(self):
+        runner, downloaded = self._prepare(["missing.csv"])
+
+        self.assertEqual(["missing.csv"], downloaded)
+        self.assertFalse(runner.data_cache_used)
+
+
+@unittest.skipIf(sys.platform == "win32", "the cloud runner only runs on linux")
+class DataFuseTest(unittest.TestCase):
+
+    def _sandbox(self, *, data_cache_used: bool, install_data_fuse: "bool | str"):
+        """
+        Returns the data accesses given before the user's code runs, and the process id that it can notify, 0 for none.
+        """
+
+        import logging
+        import multiprocessing
+        import signal
+
+        from crunch.runner.cloud import FUSE_SIGNAL, CloudRunner
+
+        self.addCleanup(signal.signal, FUSE_SIGNAL, signal.getsignal(FUSE_SIGNAL))
+
+        class UserCodeStarted(Exception):
+            pass
+
+        runner = CloudRunner.__new__(CloudRunner)
+        for name in ["code_directory", "data_directory", "model_directory_path", "prediction_directory_path", "main_file", "runner_dot_py_file_path", "prefix_path", "sandbox_path", "venv_directory"]:
+            setattr(runner, name, "/nonexistent")
+        runner.logger = logging.Logger("test")
+        runner.competition = mock.Mock()
+        runner.gpu = False
+        runner.data_cache_used = data_cache_used
+        runner._active_sandbox_count = multiprocessing.Value("i", 1)  # not the last one: nothing is cleaned
+
+        accesses: list[bool] = []
+        with (
+            mock.patch.object(runner, "_prepare_sandbox", return_value=("trace", "exit", "content", "matplotlib")),
+            mock.patch.object(runner, "change_data_permissions", lambda *, can_access: accesses.append(can_access)),
+            mock.patch.object(runner, "do_bash", side_effect=UserCodeStarted) as do_bash,
+            self.assertRaises(UserCodeStarted),
+        ):
+            runner.sandbox(False, "infer", install_data_fuse=install_data_fuse)
+
+        arguments = do_bash.call_args.args[0]
+        return accesses, int(arguments[arguments.index("--fuse-pid") + 1])
+
+    def test_installed(self):
+        self.assertEqual(([True], os.getpid()), self._sandbox(data_cache_used=False, install_data_fuse=True))
+
+    def test_never_readable(self):
+        self.assertEqual(([False], 0), self._sandbox(data_cache_used=False, install_data_fuse=False))
+
+    def test_dangerously_readable(self):
+        for data_cache_used in [False, True]:
+            self.assertEqual(([True], 0), self._sandbox(data_cache_used=data_cache_used, install_data_fuse="dangerously-keep-data-readable"))
+
+    def test_data_cache_refused(self):
+        for install_data_fuse in [True, False]:
+            with self.subTest(install_data_fuse=install_data_fuse), self.assertRaises(SystemExit):
+                self._sandbox(data_cache_used=True, install_data_fuse=install_data_fuse)
 
 
 class ReadEndTest(unittest.TestCase):
@@ -303,6 +439,7 @@ class ForkedRunsTest(unittest.TestCase):
         self.runner = CloudRunner.__new__(CloudRunner)
         self.runner._active_sandbox_count = multiprocessing.Value("i", 0)
         self.runner._error_reported_fuse = multiprocessing.Lock()
+        self.runner.data_cache_used = False
         self.runner.sandbox_path = "sandbox"
         self.runner.prediction_directory_path = os.path.join(self._directory.name, "prediction")
         os.makedirs(self.runner.prediction_directory_path)

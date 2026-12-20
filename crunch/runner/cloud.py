@@ -30,7 +30,7 @@ from crunch.runner.installation import InstallationBatch, plan_installation
 from crunch.runner.runner import Runner
 from crunch.runner.tracing import GpuPresence, RemoteTraceExporter, RunnerTracer, to_execute_span_attributes
 from crunch.runner.types import KwargsLike
-from crunch.runner.unstructured import DEFAULT_LOG_LIMITS, RunnerContext
+from crunch.runner.unstructured import DEFAULT_LOG_LIMITS, InstallDataFuse, RunnerContext
 from crunch.unstructured import LocalCodeLoader, RunnerModule, deduce_code_loader
 
 UploadedFiles: TypeAlias = dict[str, Upload]
@@ -136,6 +136,7 @@ class CloudRunner(Runner):
         scoring_directory: str,
         venv_directory: str,
         data_directory: str,
+        data_cache_directory: str | None,
         code_directory: str,
         main_file: str,
         # ---
@@ -180,6 +181,8 @@ class CloudRunner(Runner):
         self.sandboxes_directory_path = os.path.join(context_directory, "sandbox")
 
         self.data_directory = data_directory
+        self.data_cache_directory = data_cache_directory
+        self.data_cache_used = False
         self.code_directory = code_directory
         self.main_file = main_file
         self.runner_dot_py_file_path = None
@@ -641,7 +644,7 @@ class CloudRunner(Runner):
         train: bool,
         command: str,
         parameters: KwargsLike = {},
-        install_data_fuse: bool = True,
+        install_data_fuse: InstallDataFuse = True,
         prefix_head: int = DEFAULT_LOG_LIMITS[0],
         prefix_tail: int = DEFAULT_LOG_LIMITS[1],
     ) -> None:
@@ -649,6 +652,10 @@ class CloudRunner(Runner):
         The user's code can leave processes behind, which would read what the runner does next, such as the data opened by the fuse.
         They are killed when the last of the runs active together ends: the runs can be parallel, and they are all the same user.
         """
+
+        if self.data_cache_used and install_data_fuse != "dangerously-keep-data-readable":
+            self.logger.error("the data cache is read-only, so its files cannot be hidden from the user's code: the runner script must use `install_data_fuse=\"dangerously-keep-data-readable\"`")
+            sys.exit(1)
 
         with self._active_sandbox_count.get_lock():
             self._active_sandbox_count.value += 1
@@ -675,7 +682,7 @@ class CloudRunner(Runner):
         train: bool,
         command: str,
         parameters: KwargsLike,
-        install_data_fuse: bool,
+        install_data_fuse: InstallDataFuse,
         prefix_head: int,
         prefix_tail: int,
     ) -> None:
@@ -686,8 +693,12 @@ class CloudRunner(Runner):
             matplotlib_directory_path,
         ) = self._prepare_sandbox()
 
-        if install_data_fuse:
+        fuse_installed = False
+        if install_data_fuse == "dangerously-keep-data-readable":
+            self.change_data_permissions(can_access=True)
+        elif install_data_fuse:
             self._install_permission_fuse()
+            fuse_installed = True
         else:
             self.change_data_permissions(can_access=False)
 
@@ -712,7 +723,7 @@ class CloudRunner(Runner):
             "train": train,
             "gpu": self.gpu,
             # ---
-            "fuse-pid": os.getpid() if install_data_fuse else 0,
+            "fuse-pid": os.getpid() if fuse_installed else 0,
             "fuse-signal-number": FUSE_SIGNAL.value,
             "exit-file": exit_file_path,
             "exit-content": exit_content,
@@ -858,13 +869,14 @@ class CloudRunner(Runner):
         data_files = data_release.data_files
         assert data_files is not None, "the data release of a run always has its data files"
 
-        download_data_files(
+        _, self.data_cache_used = download_data_files(
             self.data_directory,
             data_files,
             force=False,
             logger=self.logger,
             verbose=True,
             progress_bar=False,
+            data_cache_directory_path=self.data_cache_directory,
         )
 
     def report_error_trace(self, trace_content: str):
@@ -1204,7 +1216,7 @@ class CloudRunnerContext(RunnerContext):
         trace: bool = True,
         span_hidden_parameters: list[str] | None = None,
         span_attributes: KwargsLike | None = None,
-        install_data_fuse: bool = True,
+        install_data_fuse: InstallDataFuse = True,
         log_limits: tuple[int, int] = DEFAULT_LOG_LIMITS,
     ) -> None:
         self.logger.info(f"executing - command={command}")
