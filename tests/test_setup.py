@@ -7,16 +7,17 @@ from click.testing import CliRunner
 from crunch.api import NeverSubmittedException, SubmissionType
 from crunch.cli import cli
 
-COMMANDS = [
-    ("setup", "--token", "token", "synth", "default", "."),
-    ("setup-notebook", "synth", "token"),
-]
+SETUP = ("setup", "--token", "token", "synth", "default", ".")
+SETUP_NOTEBOOK = ("setup-notebook", "synth", "token")
 
 
-@pytest.fixture(params=COMMANDS, ids=lambda command: command[0])
-def command(request: pytest.FixtureRequest, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, ...]:
+@pytest.fixture(autouse=True)
+def workspace(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.chdir(tmp_path)
 
+
+@pytest.fixture(params=[SETUP, SETUP_NOTEBOOK], ids=lambda command: command[0])
+def command(request: pytest.FixtureRequest) -> tuple[str, ...]:
     return request.param
 
 
@@ -51,7 +52,7 @@ def _setup(
 
 @pytest.mark.parametrize("type", [SubmissionType.CODE, SubmissionType.NOTEBOOK])
 def test_the_latest_code_is_restored(command: tuple[str, ...], type: SubmissionType):
-    project, urls, output = _setup(command, type=type)
+    project, urls, output = _setup(command, "--submission", "latest", type=type)
 
     project.submissions.get.assert_called_once_with("@last")
     project.clone.assert_called_once_with(submission_number=5, include_model=True)
@@ -60,7 +61,7 @@ def test_the_latest_code_is_restored(command: tuple[str, ...], type: SubmissionT
 
 
 def test_the_latest_prediction_is_not_restored(command: tuple[str, ...]):
-    project, urls, output = _setup(command, type=SubmissionType.PREDICTION)
+    project, urls, output = _setup(command, "--submission", "latest", type=SubmissionType.PREDICTION)
 
     project.clone.assert_not_called()
     assert urls is None
@@ -76,7 +77,7 @@ def test_an_explicit_prediction_is_restored(command: tuple[str, ...]):
 
 
 def test_never_submitted(command: tuple[str, ...]):
-    project, urls, output = _setup(command, type=None)
+    project, urls, output = _setup(command, "--submission", "latest", type=None)
 
     project.clone.assert_not_called()
     assert urls is None
@@ -88,3 +89,19 @@ def test_from_scratch(command: tuple[str, ...]):
 
     project.submissions.get.assert_not_called()
     assert urls is None
+
+
+def test_setup_restores_the_latest_by_default():
+    project, urls, _ = _setup(SETUP, type=SubmissionType.CODE)
+
+    project.submissions.get.assert_called_once_with("@last")
+    assert urls == {"main.py": "url-1", "nested/x.parquet": "url-2"}
+
+
+def test_setup_notebook_restores_nothing_by_default():
+    project, urls, output = _setup(SETUP_NOTEBOOK, type=SubmissionType.CODE)
+
+    project.submissions.get.assert_not_called()
+    project.clone.assert_not_called()
+    assert urls is None
+    assert "restoring" not in output

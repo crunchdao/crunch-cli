@@ -224,7 +224,7 @@ def setup(
 
 
 @cli.command(help="Setup a notebook workspace.")
-@click.option("--submission", "submission_number", required=False, type=SetupSubmissionNumberClickType(), default="latest", help='Submission number to clone. ("latest" if not specified, skipped when it only contains predictions, "scratch" to disable)')
+@click.option("--submission", "submission_number", required=False, type=SetupSubmissionNumberClickType(), default=None, help='Submission number to clone. (nothing is restored if not specified, "latest" for the latest one)')
 @click.option("--no-data", is_flag=True, help="Do not download the data. (faster)")
 @click.option("--no-model", is_flag=True, help="Do not download the model (or resources/ directory) of the cloned submission. (faster)")
 @click.option("--model-directory", "model_directory_path", default=constants.DEFAULT_MODEL_DIRECTORY, show_default=True, help="Directory where your model is stored.")
@@ -233,7 +233,7 @@ def setup(
 @click.argument("clone-token", required=True)
 @click.argument("project-name", required=False)
 def setup_notebook(
-    submission_number: SetupSubmissionNumberType,
+    submission_number: SetupSubmissionNumberType | None,
     no_data: bool,
     no_model: bool,
     model_directory_path: str,
