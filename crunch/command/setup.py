@@ -39,7 +39,7 @@ def setup(
     clone_token: str,
     competition_name: str,
     project_name: str | None,
-    submission_number: SetupSubmissionNumberType,
+    submission_number: SetupSubmissionNumberType | None,
     directory: str,
     model_directory: str,
     force: bool,
@@ -55,6 +55,9 @@ def setup(
         force=force,
         data_size_variant=data_size_variant,
     )
+
+    if submission_number is None:
+        return repository
 
     _, project = repository.create_client()
 
