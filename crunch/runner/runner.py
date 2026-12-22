@@ -26,7 +26,7 @@ class Runner(ABC):
         self.logger = logger
 
         self.determinism_check_enabled = determinism_check_enabled
-        self.deterministic = True if determinism_check_enabled else None
+        self.deterministic: bool | None = None
 
     def start(self):
         self.started_at = datetime.now()
@@ -42,7 +42,7 @@ class Runner(ABC):
 
             self.start_unstructured()
 
-            if self.determinism_check_enabled:
+            if self.determinism_check_enabled and self.deterministic is not None:
                 if self.deterministic:
                     self.logger.info("determinism check: passed")
                 else:
