@@ -17,7 +17,7 @@ from click.testing import CliRunner
 from crunch.api import DataFile
 from crunch import utils
 from crunch.cli import cli
-from crunch.download import NotEnoughSpaceError, cut_url, download_data_files, download_file, download_files
+from crunch.download import NotEnoughSpaceError, cut_url, describe_connection_error, download_data_files, download_file, download_files
 from crunch.downloader import prepare_all, save_all
 
 _LOGGER_NAME = "test_download"
@@ -38,6 +38,17 @@ class CutUrlTest(unittest.TestCase):
     def test_keep_double(self):
         self.assertEqual("http:google.com//search//a", cut_url("http://google.com//search//a?q=hello"))
         self.assertEqual("https:google.com//search//a", cut_url("https://google.com//search//a?q=hello"))
+
+
+class DescribeConnectionErrorTest(unittest.TestCase):
+
+    def test_interrupted_upload(self):
+        error = requests.exceptions.SSLError("HTTPSConnectionPool(host='bucket', port=443): Max retries exceeded with url: /uploads/id?partNumber=1&X-Amz-Credential=key&X-Amz-Signature=secret (Caused by SSLError())")
+
+        self.assertEqual("SSLError: HTTPSConnectionPool(host='bucket', port=443): Max retries exceeded with url: /uploads/id?partNumber=1&X-Amz-Credential=(hidden)&X-Amz-Signature=(hidden) (Caused by SSLError())", describe_connection_error(error))
+
+    def test_no_message(self):
+        self.assertEqual("TimeoutError: (no message)", describe_connection_error(TimeoutError()))
 
 
 class DownloadFileTest(unittest.TestCase):

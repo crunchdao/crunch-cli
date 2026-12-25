@@ -64,6 +64,16 @@ def cut_url(url: str):
     return url.replace("://", ":", 1)
 
 
+def hide_signature(text: str):
+    return re.sub(r"(X-(Amz|Goog)-[A-Za-z]+=)[^&\s]*", r"\1(hidden)", text)
+
+
+def describe_connection_error(error: BaseException) -> str:
+    message = hide_signature(str(error))
+
+    return f"{error.__class__.__name__}: {message or '(no message)'}"
+
+
 def download_file(
     url: str,
     path: str,
@@ -152,7 +162,7 @@ def download_file(
                     if last:
                         raise
 
-                    logger.warning(f"{path}: retrying {retry + 1}/{max_retry} at {total_read} bytes because of {error.__class__.__name__}: {str(error) or '(no message)'}")
+                    logger.warning(f"{path}: retrying {retry + 1}/{max_retry} at {total_read} bytes because of {describe_connection_error(error)}")
                     time.sleep(1)
                 finally:
                     if response is not None:
@@ -564,8 +574,7 @@ def _safely_raise_for_status(self: "requests.Response"):
     else:
         reason = self.reason
 
-    url = self.url
-    url = re.sub(r"(X-(Amz|Goog)-[A-Za-z]+=)[^&]*", r"\1(hidden)", url)
+    url = hide_signature(self.url)
 
     if 400 <= self.status_code < 500:
         http_error_msg = (
