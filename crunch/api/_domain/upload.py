@@ -79,6 +79,7 @@ class UploadChunk(ApiModel):
     ):
         import requests
 
+        from crunch.download import describe_connection_error
         from crunch.utils import LimitedSizeIO
 
         seek_back_to = self.offset
@@ -113,7 +114,7 @@ class UploadChunk(ApiModel):
                 if last:
                     raise
 
-                logger.warning(f"retrying {retry + 1}/{max_retry} because of {error.__class__.__name__}: {str(error) or '(no message)'}")
+                logger.warning(f"retrying {retry + 1}/{max_retry} because of {describe_connection_error(error)}")
                 time.sleep(1)
 
                 if retry_callback is not None:
