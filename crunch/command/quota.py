@@ -35,7 +35,8 @@ def quota(
     print(f"  available: {compute.available}{' (not enforced, the limit is bypassed)' if compute.bypass else ''}")
     print(f"  remaining: {compute.remaining}")
     print(f"  used: {compute.used}")
-    print(f"  running: {_running_text(compute)}")
+    print(f"  reserved: {compute.reserved}")
+    print(f"  runs in progress: {_running_text(compute)}")
 
     if store.show_tips:
         print()
@@ -45,7 +46,8 @@ def quota(
         if compute.bypass:
             print(f"  - The compute quota is bypassed: runs can be started in parallel, even with zero remaining compute time.")
         else:
-            print(f"  - A run is always given an additional 30 minutes, but it is not possible to start a run with zero remaining compute time.")
+            print(f"  - A run is given an additional 30 minutes over the remaining compute time, but never more than the maximum duration of a run, and it is not possible to start a run with zero remaining compute time.")
+            print(f"  - A run in progress reserves its whole duration until it completes, then only what it used is kept.")
 
         print(f"  - The submission per day counter resets at midnight UTC.")
 
@@ -78,15 +80,12 @@ def _remaining_successful_submissions_text(successful_submissions_per_crunch: "P
 
 def _running_text(compute: ProjectComputeQuota):
     if compute.bypass:
-        if compute.running:
-            beginning = "at least one run is running"
-        else:
-            beginning = "no run is currently running"
+        return f"{compute.running_run_count} (not limited, the limit is bypassed)"
 
-        return f"{beginning} (more can be created in parallel)"
+    count = f"{compute.running_run_count}/{compute.maximum_running_run_count}"
 
-    elif compute.running:
-        return "a run is still running (wait for it to end before creating another one)"
+    available_count = compute.maximum_running_run_count - compute.running_run_count
+    if available_count <= 0:
+        return f"{count} (wait for one to complete before creating another one)"
 
-    else:
-        return "no run is currently running (one can be created)"
+    return f"{count} ({available_count} more can be created)"
