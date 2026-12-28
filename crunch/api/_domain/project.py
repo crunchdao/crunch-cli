@@ -40,7 +40,9 @@ class ProjectComputeQuota(JsonDataClassMixin):
     available: timedelta
     remaining: timedelta
     used: timedelta
-    running: bool
+    reserved: timedelta
+    running_run_count: int
+    maximum_running_run_count: int
     bypass: bool
 
 
