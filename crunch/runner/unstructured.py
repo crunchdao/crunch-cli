@@ -17,6 +17,14 @@ InstallDataFuse: TypeAlias = bool | Literal["dangerously-keep-data-readable"]
 """
 
 
+class NotEnoughTimeError(Exception):
+    """
+    Raised by the competition's runner, outside of the user code, when the time left is not enough to finish the run.
+
+    The run is stopped early, and reported as such instead of a crash or a timeout.
+    """
+
+
 class RunnerContext(ABC):
 
     @property

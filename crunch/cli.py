@@ -1136,7 +1136,8 @@ def cloud(
     competition = client.competitions.get(competition_name)
     run = client.get_runner_run(run_id)
 
-    from .runner.cloud import CloudRunner
+    from .runner.cloud import NOT_ENOUGH_TIME_EXIT_CODE, CloudRunner
+    from .runner.unstructured import NotEnoughTimeError
     runner = CloudRunner(
         competition,
         run,
@@ -1167,7 +1168,11 @@ def cloud(
         retry_seconds,
     )
 
-    runner.start()
+    try:
+        runner.start()
+    except NotEnoughTimeError as error:
+        runner.logger.error(f"stopped early, not enough time left: {error}")
+        sys.exit(NOT_ENOUGH_TIME_EXIT_CODE)
 
 
 @runner_group.command(help="Cloud executor, do not directly run!")
