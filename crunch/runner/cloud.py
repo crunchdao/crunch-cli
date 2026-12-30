@@ -109,6 +109,21 @@ The exit code of the runner when the run takes longer than its timeout.
 TIMEOUT_EXIT_CODE = 124
 
 """
+The exit code of the runner when the competition's runner stops it early, the time left not being enough (`EX_TEMPFAIL`).
+"""
+NOT_ENOUGH_TIME_EXIT_CODE = 75
+
+"""
+The exit codes that only the runner can use: the user code exiting with one of them is reported as 1.
+"""
+RESERVED_EXIT_CODES = (TIMEOUT_EXIT_CODE, NOT_ENOUGH_TIME_EXIT_CODE)
+
+"""
+The prefix of the user code's lines in the logs.
+"""
+USER_CODE_PREFIX = "user-code"
+
+"""
 The size of the trace that the runner reads, in bytes: its end, which holds the exception.
 """
 MAX_TRACE_SIZE = 64 * 1024
@@ -602,7 +617,7 @@ class CloudRunner(Runner):
             *arguments
         ]
 
-        code = self.do_bash(arguments, env)
+        code = self._to_runner_exit_code(prefix, self.do_bash(arguments, env))
         if code != 0:
             self.logger.error(f"command not exited correctly: {code}")
             sys.exit(code)
@@ -764,7 +779,7 @@ class CloudRunner(Runner):
                 "--network-restriction=unix-socket-only",
                 *(f"--forbid-environment-variable={name}" for name in SECRET_ENVIRONMENT_VARIABLE_NAMES),
                 "--",
-                self.prefix_path, f"--head={prefix_head}", f"--tail={prefix_tail}", "user-code",
+                self.prefix_path, f"--head={prefix_head}", f"--tail={prefix_tail}", USER_CODE_PREFIX,
                 "--",
                 # isolated: neither the code directory nor the user site in `sys.path` before the executor loads the user's code
                 "python3", "-I", "-u",
@@ -820,6 +835,8 @@ class CloudRunner(Runner):
         exit_file_path: str,
         exit_content: str,
     ):
+        exit_code = self._to_runner_exit_code(USER_CODE_PREFIX, exit_code)
+
         trace_content = _read_end(trace_file_path, MAX_TRACE_SIZE)
         got_content = _read_end(exit_file_path, len(exit_content) * 2)
 
@@ -878,6 +895,17 @@ class CloudRunner(Runner):
             progress_bar=False,
             data_cache_directory_path=self.data_cache_directory,
         )
+
+    def _to_runner_exit_code(self, prefix: str, exit_code: int) -> int:
+        """
+        A command, like the user code, cannot exit with the code that the runner keeps for itself.
+        """
+
+        if exit_code in RESERVED_EXIT_CODES:
+            self.logger.warning(f"{prefix} exited with code {exit_code}, which is reserved by the platform: reported as 1")
+            return 1
+
+        return exit_code
 
     def report_error_trace(self, trace_content: str):
         if not self._error_reported_fuse.acquire(block=False):
