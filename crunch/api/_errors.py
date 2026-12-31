@@ -478,6 +478,33 @@ class PredictionTooBigException(ApiException):
         print(f"Prediction is too big. ({format_size(self.size)}/{format_size(self.maximum_size)})")
 
 
+class ProjectDisabledException(ApiException):
+
+    def __init__(
+        self,
+        message: str,
+        project_id: int,
+        disabled_reason: str | None,
+    ):
+        super().__init__(message)
+
+        self.project_id = project_id
+        self.disabled_reason = disabled_reason
+
+    def print_helper(
+        self,
+        **kwargs: Any,
+    ) -> None:
+        print("Your model has been disabled by an administrator.")
+
+        if self.disabled_reason:
+            print(f"Reason: {self.disabled_reason}")
+
+        print()
+        print("It can no longer be submitted, run or selected.")
+        print("Please contact an administrator to enable it again.")
+
+
 class ProjectNotFoundException(ApiException):
 
     def __init__(
