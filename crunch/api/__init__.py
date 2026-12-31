@@ -109,6 +109,7 @@ from crunch.api._errors import PhaseNotFoundException as PhaseNotFoundException
 from crunch.api._errors import PredictionAlreadySubmittedException as PredictionAlreadySubmittedException
 from crunch.api._errors import PredictionSubmissionNotAllowedException as PredictionSubmissionNotAllowedException
 from crunch.api._errors import PredictionTooBigException as PredictionTooBigException
+from crunch.api._errors import ProjectDisabledException as ProjectDisabledException
 from crunch.api._errors import ProjectNotFoundException as ProjectNotFoundException
 from crunch.api._errors import QuickstarterNotFoundException as QuickstarterNotFoundException
 from crunch.api._errors import RestrictedPhaseActionException as RestrictedPhaseActionException

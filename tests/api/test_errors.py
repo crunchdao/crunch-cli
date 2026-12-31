@@ -56,3 +56,25 @@ class ErrorsTest(unittest.TestCase):
         assert isinstance(error, api.SuccessfulSubmissionLimitExceededException)
         self.assertEqual(10, error.limit)
         self.assertEqual("2027-01-03T17:00:00", error.resets_at)
+
+    def test_convert_project_disabled_error(self):
+        error = api.convert_error({
+            "code": "PROJECT_DISABLED",
+            "message": "project is disabled, contact an administrator to enable it again",
+            "projectId": 42,
+            "disabledReason": "copied another model",
+        })
+
+        assert isinstance(error, api.ProjectDisabledException)
+        self.assertEqual(42, error.project_id)
+        self.assertEqual("copied another model", error.disabled_reason)
+
+    def test_convert_project_disabled_error_without_reason(self):
+        error = api.convert_error({
+            "code": "PROJECT_DISABLED",
+            "message": "project is disabled, contact an administrator to enable it again",
+            "projectId": 42,
+        })
+
+        assert isinstance(error, api.ProjectDisabledException)
+        self.assertIsNone(error.disabled_reason)
